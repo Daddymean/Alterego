@@ -907,13 +907,13 @@ class PersonaRepository(private val context: Context) : JournalAnalysisRepositor
     suspend fun sendChatMessageAndReturnReply(userText: String): String = withContext(Dispatchers.IO) {
         val currentPersona = dao.getPersonaStateSync() ?: PersonaState()
 
-        // 1. Insert user message
+        // Snapshot previous turns before inserting the current message.
+        // The AI service appends the current message exactly once.
+        val historyPairs = dao.getRecentChatMessages(10).asReversed().map { it.sender to it.message }
         val userMsg = ChatMessage(sender = "user", message = userText)
         dao.insertChatMessage(userMsg)
 
-        // 2. Query chat history + retrieve relevant long-term memory context
-        val currentHistory = dao.getChatMessages().firstOrNull() ?: emptyList()
-        val historyPairs = currentHistory.takeLast(10).map { it.sender to it.message }
+        // Retrieve relevant long-term memory context.
         val allMemories = dao.getAllMemoriesSync()
         val digest = dao.getMemoryDigestSync()
         val retrievedContext = memoryEngine.retrieveRelevantContext(
@@ -1008,8 +1008,8 @@ class PersonaRepository(private val context: Context) : JournalAnalysisRepositor
 
     /**
      * Captures a spoken reflection directly from the floating onscreen persona overlay,
-     * logs a mood-tagged journal entry, updates Memory & Context, and syncs to Firebase
-     * if the user is signed in.
+     * logs a mood-tagged journal entry and updates Memory & Context.
+     * Cloud backup is a separate, explicit user action.
      */
     suspend fun captureVoiceJournalFromOverlay(
         spokenContent: String,
@@ -1047,23 +1047,9 @@ class PersonaRepository(private val context: Context) : JournalAnalysisRepositor
             }
         }
 
-        // Best-effort instant Firebase cloud sync when authenticated
-        var syncedToCloud = false
-        val currentUser = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
-        if (currentUser != null) {
-            runCatching {
-                val cloudRepo = com.example.data.cloud.FirestoreCloudRepository(context)
-                val latestMoods = dao.getRecentMoodLogsSync(3)
-                cloudRepo.syncJournalEntriesToCloud(listOf(savedOutcome.entry))
-                if (latestMoods.isNotEmpty()) {
-                    cloudRepo.syncMoodLogsToCloud(latestMoods)
-                }
-                if (savedOutcome.savedMemories.isNotEmpty()) {
-                    cloudRepo.syncMemoriesToCloud(savedOutcome.savedMemories)
-                }
-                syncedToCloud = true
-            }
-        }
+        // Authentication is not permission to upload private reflections.
+        // Keep capture local; explicit backup remains available in Settings.
+        val syncedToCloud = false
 
         val shortInsight = savedOutcome.reflectiveInsight
             .replace("\n", " ")
