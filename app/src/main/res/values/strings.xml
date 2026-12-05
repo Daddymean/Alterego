@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Mirror Persona</string>
+    <string name="overlay_launch_label">Float %1$s Over Other Apps</string>
+    <string name="overlay_active_label">%1$s Is Onscreen • Hide</string>
+    <string name="overlay_topbar_cd_show">Show floating onscreen persona</string>
+    <string name="overlay_topbar_cd_hide">Hide floating onscreen persona</string>
+    <string name="overlay_permission_title">Float %1$s Over All Screens</string>
+    <string name="overlay_permission_body">Allow "Display over other apps" so only %1$s appears floating onscreen — with no menus, input fields, or settings. Tap %1$s anytime to talk face-to-face, drag to reposition, or long-press to hide.</string>
+    <string name="overlay_permission_confirm">Allow Overlay</string>
+    <string name="overlay_permission_cancel">Not Now</string>
+</resources>

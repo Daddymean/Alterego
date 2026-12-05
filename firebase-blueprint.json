@@ -1,0 +1,293 @@
+{
+  "entities": {
+    "UserCloudProfile": {
+      "title": "User Cloud Profile",
+      "description": "Authenticated user's Mirror Persona cloud sync profile and growth summary.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching the document path."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name (1-80 chars)."
+        },
+        "activePersonaName": {
+          "type": "string",
+          "description": "Name of the active AI companion persona (1-80 chars)."
+        },
+        "activeArchetype": {
+          "type": "string",
+          "description": "Archetype label of the active persona (1-80 chars)."
+        },
+        "evolutionStage": {
+          "type": "string",
+          "description": "Current persona evolution stage (1-80 chars)."
+        },
+        "totalXp": {
+          "type": "integer",
+          "description": "Total accumulated reflection and sparring XP (0-10000000)."
+        },
+        "currentStreak": {
+          "type": "integer",
+          "description": "Current daily streak count (0-10000)."
+        },
+        "reflectionsCount": {
+          "type": "integer",
+          "description": "Total journal reflections logged (0-100000)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "activePersonaName",
+        "activeArchetype",
+        "evolutionStage",
+        "totalXp",
+        "currentStreak",
+        "reflectionsCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudJournalEntry": {
+      "title": "Cloud Journal Entry",
+      "description": "User-owned journal reflection synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "localId": {
+          "type": "integer",
+          "description": "Corresponding local Room primary key ID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Journal entry title (0-200 chars)."
+        },
+        "content": {
+          "type": "string",
+          "description": "Journal reflection body text (1-10000 chars)."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Guided prompt title or category (0-300 chars)."
+        },
+        "decisionTags": {
+          "type": "string",
+          "description": "Comma-separated tags (0-300 chars)."
+        },
+        "cognitivePattern": {
+          "type": "string",
+          "description": "Detected cognitive reasoning pattern (0-200 chars)."
+        },
+        "sentiment": {
+          "type": "string",
+          "description": "Dominant emotional sentiment label (1-80 chars)."
+        },
+        "insight": {
+          "type": "string",
+          "description": "AI reflective insight generated for the entry (0-4000 chars)."
+        },
+        "clarityRating": {
+          "type": "integer",
+          "description": "Clarity/mood rating from 1 to 5."
+        },
+        "recordedAtMillis": {
+          "type": "integer",
+          "description": "Original epoch millisecond timestamp when entry was recorded."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "localId",
+        "title",
+        "content",
+        "prompt",
+        "decisionTags",
+        "cognitivePattern",
+        "sentiment",
+        "insight",
+        "clarityRating",
+        "recordedAtMillis",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudMoodLog": {
+      "title": "Cloud Mood Log",
+      "description": "Daily mood and energy check-in synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "localId": {
+          "type": "integer",
+          "description": "Corresponding local Room primary key ID."
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "ISO date key YYYY-MM-dd (1-20 chars)."
+        },
+        "moodLabel": {
+          "type": "string",
+          "description": "Mood label e.g. Reflective, Energized, Calm (1-80 chars)."
+        },
+        "moodScore": {
+          "type": "integer",
+          "description": "Mood score from 1 to 5."
+        },
+        "energyLevel": {
+          "type": "integer",
+          "description": "Energy level from 1 to 5."
+        },
+        "emotionalNote": {
+          "type": "string",
+          "description": "Optional short note (0-1000 chars)."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["CHECK_IN", "JOURNAL"],
+          "description": "Origin of the mood log."
+        },
+        "recordedAtMillis": {
+          "type": "integer",
+          "description": "Original epoch millisecond timestamp when mood was logged."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "localId",
+        "dateKey",
+        "moodLabel",
+        "moodScore",
+        "energyLevel",
+        "emotionalNote",
+        "source",
+        "recordedAtMillis",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudPersonaMemory": {
+      "title": "Cloud Persona Memory",
+      "description": "Long-term persona memory node synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "localId": {
+          "type": "integer",
+          "description": "Corresponding local Room primary key ID."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["PAST_INTERACTION", "STATED_PREFERENCE", "LIFE_EVENT", "SYNTHESIZED_BELIEF"],
+          "description": "Memory node category."
+        },
+        "title": {
+          "type": "string",
+          "description": "Memory title (1-200 chars)."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Memory summary text (1-2000 chars)."
+        },
+        "keywords": {
+          "type": "string",
+          "description": "Comma-separated recall keywords (0-500 chars)."
+        },
+        "emotionalValence": {
+          "type": "string",
+          "description": "Emotional valence label (0-80 chars)."
+        },
+        "importanceScore": {
+          "type": "integer",
+          "description": "Importance weight from 1 to 10."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the memory is pinned for high-priority recall."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "localId",
+        "category",
+        "title",
+        "summary",
+        "keywords",
+        "emotionalValence",
+        "importanceScore",
+        "pinned",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserCloudProfile" },
+      "description": "Per-user Mirror Persona cloud profile and growth stats."
+    },
+    "/users/{userId}/journalEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/CloudJournalEntry" },
+      "description": "Per-user synced journal entries."
+    },
+    "/users/{userId}/moodLogs/{moodId}": {
+      "schema": { "$ref": "#/entities/CloudMoodLog" },
+      "description": "Per-user synced daily mood and energy logs."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/CloudPersonaMemory" },
+      "description": "Per-user synced long-term persona memory nodes."
+    }
+  }
+}

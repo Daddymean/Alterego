@@ -1,0 +1,6 @@
+{
+  "name": "Mirror Persona",
+  "description": "An offline-first, highly private AI companion that learns from your writing and acts as a second persona to emulate you, providing deep insights into decision-making and actionable self-discovery.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

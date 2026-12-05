@@ -1,11 +1,83 @@
-<div align="center">
+# Mirror Persona
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+> **An offline-first, private AI companion & cognitive second persona for shadow work, self-reflection, and decision mastery.**
 
-  <h1>Built with AI Studio</h2>
+Built with modern Android, Jetpack Compose, Material Design 3, local Room persistence, and Google DeepMind's Gemini API (`gemini-3.1-pro-preview`).
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+---
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Overview
 
-</div>
+**Mirror Persona** emulates your thinking, challenges self-deceptions, and reveals recurring cognitive blind spots. Rather than acting as a generic agreeable chatbot, the app introduces **"Grim"**—a stoic, sarcastic, and self-deprecating shadow guide who evolves across four stages as you reflect, journal, and confront tough decisions.
+
+---
+
+## Core Capabilities
+
+### 1. Gemini Reflective Journal Analysis (`gemini-3.1-pro-preview`)
+- **Corpus & Multi-Entry Synthesis**: Synthesizes longitudinal reflection entries to identify recurring patterns, core drivers, and emotional trajectories.
+- **Deep Cognitive Insights**: Highlights psychological breakthroughs, detected biases, and actionable decision heuristics.
+- **Dialectic Inquiries**: Generates challenging questions with one-tap shortcuts to spar directly with Grim in the Persona Chat.
+- **Flexible Scope**: Supports analyzing all saved reflections, recent entries, custom multi-selected cohorts, or deep-diving into a single journal record.
+- **Room Database Integration**: Insights can be saved to local history, rewarding growth XP and tracking personal evolution.
+
+### 2. Shadow Persona ("Grim") Evolution Engine
+- **Stage 1 — The Skeptic**: Aloof, observing, and mildly dismissive of surface rationalizations.
+- **Stage 2 — The Provocateur**: Unpacks cognitive distortions with dry, sarcastic wit and stoic reality checks.
+- **Stage 3 — The Dialectic Mirror**: Directly contrasts what you say with how you act; dismantles ego shields.
+- **Stage 4 — The Integrated Shadow**: An uncompromising strategic ally grounded in radical self-honesty.
+
+### 3. Dynamic Prompt Forge Hub
+- Real-time prompt generation tailored to depth tiers (Surface, Deep, Dialectic Shadow) and focus lenses.
+- Instant dialectic reframing of prompts through alternative philosophical angles.
+- Convert prompts into actionable growth strategies.
+
+### 4. Decision Simulator & Arena
+- Simulate branching outcomes for high-stakes choices.
+- Stress-test decisions against Grim's devil's advocate critiques and prediction rationales.
+
+### 5. Private & Offline-First
+- Local data persistence with Android Room Database (`JournalEntry`, `PersonaState`, `PersonaInsightEntity`, `GrowthStrategy`, `DecisionSimulation`).
+- Zero unsolicited external tracking or unencrypted cloud dependencies.
+- API keys are injected securely via `BuildConfig.GEMINI_API_KEY`.
+
+---
+
+## Architecture & Tech Stack
+
+- **UI Framework**: Jetpack Compose with Material Design 3 (M3) dynamic theming.
+- **Architecture**: MVVM with unidirectional data flow (Kotlin Coroutines, `StateFlow`, `SharingStarted.WhileSubscribed`).
+- **Persistence**: Room Database with SQLite for encrypted local storage.
+- **Networking & AI**: Retrofit, OkHttp (60s timeout, exponential backoff), and Google Gemini REST API (`gemini-3.1-pro-preview`).
+- **Audio / Speech**: Android Text-to-Speech (`TtsManager`) for auditory playback of reflections and insights.
+- **Testing**: Robolectric local JVM testing and Roborazzi screenshot regression verification.
+
+---
+
+## Setup & Configuration
+
+1. **Prerequisites**:
+   - Android Studio Hedgehog (2023.1.1) or newer.
+   - Android SDK 35 (compileSdk 35, minSdk 26).
+   - JDK 17 or newer.
+
+2. **Gemini API Key**:
+   - Add your Gemini API key in the Secrets panel in AI Studio or via `.env`:
+     ```env
+     GEMINI_API_KEY="your-gemini-api-key-here"
+     ```
+   - Build with Gradle:
+     ```bash
+     ./gradlew assembleDebug
+     ```
+
+3. **Running Tests**:
+   ```bash
+   ./gradlew testDebugUnitTest
+   ```
+
+---
+
+## License
+
+Private / Apache 2.0. Built with Google AI Studio.
