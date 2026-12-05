@@ -77,6 +77,7 @@ import com.example.data.phone.PendingPhoneScan
 import com.example.ui.CloudSyncViewModel
 import com.example.ui.PersonaViewModel
 import com.example.ui.components.FirebaseCloudAccountCard
+import com.example.ui.components.OverlayCompanionSettingsCard
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -89,7 +90,9 @@ fun SettingsVaultScreen(
     cloudSyncViewModel: CloudSyncViewModel? = null,
     userDisplayName: String? = null,
     userEmail: String? = null,
-    onSignOut: (() -> Unit)? = null
+    onSignOut: (() -> Unit)? = null,
+    isOverlayRunning: Boolean = false,
+    onToggleOverlay: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val persona by viewModel.personaState.collectAsState()
@@ -160,6 +163,15 @@ fun SettingsVaultScreen(
                     onSignOut = onSignOut
                 )
             }
+        }
+
+        // Onscreen Persona Overlay, Hands-Free Voice, Mood Reactions, Edge Dock & Proactive Check-Ins
+        item {
+            OverlayCompanionSettingsCard(
+                personaName = currentPersona.name,
+                isOverlayRunning = isOverlayRunning,
+                onToggleOverlay = onToggleOverlay
+            )
         }
 
         // Privacy Guarantee Banner

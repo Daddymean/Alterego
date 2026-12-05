@@ -1,6 +1,7 @@
 package com.example.overlay
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
@@ -25,8 +26,10 @@ import android.speech.SpeechRecognizer
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,6 +58,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -67,10 +71,12 @@ import kotlin.math.abs
  * System-wide floating overlay service that displays ONLY the user's active second persona
  * floating over all other screens on the device — no input fields, no menus, no settings.
  *
- * Interaction:
- * - Tap the onscreen person to talk face-to-face via voice (SpeechRecognizer -> Gemini + Memory -> Natural Voice TTS).
- * - Drag anywhere on screen to reposition.
- * - Long-press (or tap "Hide" in the ongoing notification) to dismiss.
+ * Capabilities:
+ * - Tap to talk face-to-face; optional hands-free continuous conversation loop after replies.
+ * - Real-time visual mood reactions driven by latest mood logs & spoken emotional tone.
+ * - Pinch with two fingers to resize; drag to snap magnetically to screen edges or half-tuck off-screen.
+ * - Say "Save this to my journal..." anytime to log a mood-tagged entry, update Memory & Context, and sync to Firebase.
+ * - Long-press (or tap "Hide Overlay" in the notification) to dismiss.
  */
 class PersonaOverlayService :
     Service(),
@@ -97,10 +103,31 @@ class PersonaOverlayService :
     private var overlayRoot: FrameLayout? = null
     private var overlayParams: WindowManager.LayoutParams? = null
     private var speechRecognizer: SpeechRecognizer? = null
+    private var snapAnimator: ValueAnimator? = null
 
     private val activePersonaState = MutableStateFlow(PersonaState())
     private val totalXpState = MutableStateFlow(120)
     private val conversationState = MutableStateFlow(OverlayConversationState.IDLE)
+    private val baselineMoodEmotion = MutableStateFlow(OverlayMoodEmotion.CURIOUS)
+    private val activeMoodEmotion = MutableStateFlow(OverlayMoodEmotion.CURIOUS)
+    private val isTuckedState = MutableStateFlow(false)
+    private val isContinuousSessionActive = MutableStateFlow(false)
+    private val journalSavedPulseState = MutableStateFlow(false)
+
+    private var tuckSide: Int = 0 // -1 = left edge, 0 = untucked, 1 = right edge
+    private var lastUserUtterance: String = ""
+    private var consecutiveSilenceErrors: Int = 0
+    private var wasTtsSpeaking: Boolean = false
+
+    private val autoResumeListeningRunnable = Runnable {
+        if (isContinuousSessionActive.value &&
+            OverlayPreferences.settings.value.continuousConversationEnabled &&
+            conversationState.value == OverlayConversationState.IDLE &&
+            !isTuckedState.value
+        ) {
+            startVoiceListening()
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -109,17 +136,32 @@ class PersonaOverlayService :
         savedStateRegistryController.performRestore(null)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
 
+        OverlayPreferences.ensureLoaded(applicationContext)
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         personaRepository = PersonaRepository(applicationContext)
         ttsManager = TtsManager(applicationContext)
 
-        observePersonaAndVoice()
+        observePersonaMoodAndVoice()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP_OVERLAY) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP_OVERLAY -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+
+            ACTION_TOGGLE_CONTINUOUS -> {
+                val updated = OverlayPreferences.update(applicationContext) { current ->
+                    current.copy(continuousConversationEnabled = !current.continuousConversationEnabled)
+                }
+                if (!updated.continuousConversationEnabled) {
+                    isContinuousSessionActive.value = false
+                    mainHandler.removeCallbacks(autoResumeListeningRunnable)
+                }
+                refreshForegroundNotification()
+                return START_STICKY
+            }
         }
 
         if (!canDrawOverlays(this)) {
@@ -135,10 +177,31 @@ class PersonaOverlayService :
         }
 
         _isRunning.value = true
+
+        val checkInPrompt = intent?.getStringExtra(EXTRA_CHECKIN_PROMPT)?.trim().orEmpty()
+        if (checkInPrompt.isNotBlank()) {
+            deliverProactiveCheckInPrompt(checkInPrompt)
+        }
+
         return START_STICKY
     }
 
-    private fun observePersonaAndVoice() {
+    private fun deliverProactiveCheckInPrompt(prompt: String) {
+        if (isTuckedState.value) {
+            untuckFromEdge()
+        }
+        mainHandler.removeCallbacks(autoResumeListeningRunnable)
+        stopListening()
+        if (OverlayPreferences.settings.value.continuousConversationEnabled) {
+            isContinuousSessionActive.value = true
+        }
+        mainHandler.postDelayed({
+            conversationState.value = OverlayConversationState.SPEAKING
+            ttsManager.speak(prompt)
+        }, 450L)
+    }
+
+    private fun observePersonaMoodAndVoice() {
         serviceScope.launch {
             personaRepository.ensureInitialPersonaState()
         }
@@ -151,6 +214,7 @@ class PersonaOverlayService :
                     speed = state.voiceSpeed,
                     archetypeNote = "${state.archetypeName}: ${state.communicationBio.take(60)}"
                 )
+                refreshForegroundNotification()
             }
         }
         serviceScope.launch {
@@ -159,11 +223,44 @@ class PersonaOverlayService :
             }
         }
         serviceScope.launch {
+            personaRepository.dailyMoodLogs.collect { logs ->
+                val latest = logs.firstOrNull()
+                val inferred = OverlayMoodEmotion.fromMoodLog(latest?.moodLabel, latest?.moodScore)
+                baselineMoodEmotion.value = inferred
+                if (conversationState.value == OverlayConversationState.IDLE) {
+                    activeMoodEmotion.value = inferred
+                }
+            }
+        }
+        serviceScope.launch {
+            OverlayPreferences.settings.collect { settings ->
+                if (!settings.continuousConversationEnabled) {
+                    isContinuousSessionActive.value = false
+                    mainHandler.removeCallbacks(autoResumeListeningRunnable)
+                }
+                refreshForegroundNotification()
+            }
+        }
+        serviceScope.launch {
             ttsManager.isSpeaking.collect { speaking ->
                 if (speaking) {
+                    wasTtsSpeaking = true
+                    mainHandler.removeCallbacks(autoResumeListeningRunnable)
                     conversationState.value = OverlayConversationState.SPEAKING
-                } else if (conversationState.value == OverlayConversationState.SPEAKING) {
-                    conversationState.value = OverlayConversationState.IDLE
+                } else {
+                    val justFinishedSpeaking = wasTtsSpeaking
+                    wasTtsSpeaking = false
+                    if (conversationState.value == OverlayConversationState.SPEAKING) {
+                        conversationState.value = OverlayConversationState.IDLE
+                    }
+                    if (justFinishedSpeaking &&
+                        isContinuousSessionActive.value &&
+                        OverlayPreferences.settings.value.continuousConversationEnabled &&
+                        !isTuckedState.value
+                    ) {
+                        mainHandler.removeCallbacks(autoResumeListeningRunnable)
+                        mainHandler.postDelayed(autoResumeListeningRunnable, CONTINUOUS_TURN_PAUSE_MS)
+                    }
                 }
             }
         }
@@ -189,6 +286,15 @@ class PersonaOverlayService :
             } catch (nested: Exception) {
                 Log.e(TAG, "Unable to enter foreground mode: ${nested.message}")
             }
+        }
+    }
+
+    private fun refreshForegroundNotification() {
+        if (!_isRunning.value) return
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.notify(NOTIFICATION_ID, buildNotification())
+        } catch (_: Exception) {
         }
     }
 
@@ -228,13 +334,32 @@ class PersonaOverlayService :
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val toggleContinuousIntent = Intent(this, PersonaOverlayService::class.java).apply {
+            action = ACTION_TOGGLE_CONTINUOUS
+        }
+        val toggleContinuousPending = PendingIntent.getService(
+            this,
+            2,
+            toggleContinuousIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val continuousOn = OverlayPreferences.settings.value.continuousConversationEnabled
+        val continuousActionLabel = if (continuousOn) "Hands-Free: ON" else "Hands-Free: OFF"
+        val subtitle = if (continuousOn) {
+            "Hands-free active • Tap to talk, pinch to resize, drag edge to tuck."
+        } else {
+            "Tap to talk, pinch to resize, drag edge to tuck, or long-press to hide."
+        }
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("${activePersonaState.value.name} is onscreen")
-            .setContentText("Tap your persona to talk, drag to move, or long-press to hide.")
+            .setContentText(subtitle)
             .setContentIntent(openPending)
             .setOngoing(true)
             .setSilent(true)
+            .addAction(0, continuousActionLabel, toggleContinuousPending)
             .addAction(0, "Hide Overlay", stopPending)
             .build()
     }
@@ -242,7 +367,10 @@ class PersonaOverlayService :
     @SuppressLint("ClickableViewAccessibility")
     private fun attachOverlayWindow() {
         val displayMetrics = resources.displayMetrics
-        val initialX = (displayMetrics.widthPixels * 0.56f).toInt()
+        val density = displayMetrics.density
+        val defaultStagePx = (188f * density * OverlayPreferences.settings.value.overlayScale).toInt()
+        val edgeMarginPx = (8f * density).toInt()
+        val initialX = (displayMetrics.widthPixels - defaultStagePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
         val initialY = (displayMetrics.heightPixels * 0.24f).toInt()
 
         val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -273,12 +401,23 @@ class PersonaOverlayService :
                 val xp by totalXpState.collectAsState()
                 val convState by conversationState.collectAsState()
                 val speaking by ttsManager.isSpeaking.collectAsState()
+                val mood by activeMoodEmotion.collectAsState()
+                val settings by OverlayPreferences.settings.collectAsState()
+                val tucked by isTuckedState.collectAsState()
+                val continuousLive by isContinuousSessionActive.collectAsState()
+                val journalPulse by journalSavedPulseState.collectAsState()
 
                 FloatingOnscreenPersona(
                     persona = persona,
                     totalXp = xp,
                     conversationState = convState,
-                    isSpeaking = speaking
+                    isSpeaking = speaking,
+                    moodEmotion = mood,
+                    moodReactionsEnabled = settings.moodReactionsEnabled,
+                    overlayScale = settings.overlayScale,
+                    isTucked = tucked,
+                    isContinuousActive = continuousLive && settings.continuousConversationEnabled,
+                    journalSavedPulse = journalPulse
                 )
             }
         }
@@ -289,12 +428,38 @@ class PersonaOverlayService :
         var touchDownRawX = 0f
         var touchDownRawY = 0f
         var isDragging = false
+        var isPinching = false
         var longPressHandled = false
 
         val longPressRunnable = Runnable {
             longPressHandled = true
             stopSelf()
         }
+
+        val scaleDetector = ScaleGestureDetector(
+            this,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                    isPinching = true
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    snapAnimator?.cancel()
+                    return true
+                }
+
+                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                    val factor = detector.scaleFactor
+                    if (factor.isFinite() && factor > 0.2f && factor < 5f) {
+                        OverlayPreferences.update(applicationContext) { current ->
+                            current.copy(
+                                overlayScale = (current.overlayScale * factor)
+                                    .coerceIn(OverlayPreferences.MIN_SCALE, OverlayPreferences.MAX_SCALE)
+                            )
+                        }
+                    }
+                    return true
+                }
+            }
+        )
 
         val container = FrameLayout(this).apply {
             setBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -305,19 +470,32 @@ class PersonaOverlayService :
 
             setOnTouchListener { _, event ->
                 val currentParams = overlayParams ?: return@setOnTouchListener false
+                scaleDetector.onTouchEvent(event)
+
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        snapAnimator?.cancel()
                         startX = currentParams.x
                         startY = currentParams.y
                         touchDownRawX = event.rawX
                         touchDownRawY = event.rawY
                         isDragging = false
+                        isPinching = false
                         longPressHandled = false
                         mainHandler.postDelayed(longPressRunnable, LONG_PRESS_DISMISS_MS)
                         true
                     }
 
+                    MotionEvent.ACTION_POINTER_DOWN -> {
+                        isPinching = true
+                        mainHandler.removeCallbacks(longPressRunnable)
+                        true
+                    }
+
                     MotionEvent.ACTION_MOVE -> {
+                        if (isPinching || event.pointerCount > 1) {
+                            return@setOnTouchListener true
+                        }
                         val dx = event.rawX - touchDownRawX
                         val dy = event.rawY - touchDownRawY
                         if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
@@ -327,24 +505,39 @@ class PersonaOverlayService :
                         if (isDragging) {
                             currentParams.x = startX + dx.toInt()
                             currentParams.y = startY + dy.toInt()
-                            try {
-                                windowManager.updateViewLayout(this, currentParams)
-                            } catch (_: Exception) {
-                            }
+                            safeUpdateLayout(this, currentParams)
                         }
                         true
                     }
 
                     MotionEvent.ACTION_UP -> {
                         mainHandler.removeCallbacks(longPressRunnable)
-                        if (!isDragging && !longPressHandled) {
-                            onPersonaTapped()
+                        when {
+                            isPinching -> {
+                                if (OverlayPreferences.settings.value.edgeSnapEnabled && !isTuckedState.value) {
+                                    snapToEdgeOrHalfTuck(this, currentParams)
+                                }
+                            }
+
+                            isDragging -> {
+                                if (OverlayPreferences.settings.value.edgeSnapEnabled) {
+                                    snapToEdgeOrHalfTuck(this, currentParams)
+                                }
+                            }
+
+                            !longPressHandled -> {
+                                onPersonaTapped()
+                            }
                         }
+                        isPinching = false
+                        isDragging = false
                         true
                     }
 
                     MotionEvent.ACTION_CANCEL -> {
                         mainHandler.removeCallbacks(longPressRunnable)
+                        isPinching = false
+                        isDragging = false
                         true
                     }
 
@@ -365,15 +558,127 @@ class PersonaOverlayService :
         }
     }
 
+    private fun snapToEdgeOrHalfTuck(view: FrameLayout, params: WindowManager.LayoutParams) {
+        val metrics = resources.displayMetrics
+        val density = metrics.density
+        val screenWidth = metrics.widthPixels
+        val screenHeight = metrics.heightPixels
+        val fallbackSize = (188f * density * OverlayPreferences.settings.value.overlayScale).toInt()
+        val viewWidth = view.width.takeIf { it > 0 } ?: fallbackSize
+        val viewHeight = view.height.takeIf { it > 0 } ?: fallbackSize
+        val marginPx = (8f * density).toInt()
+
+        val safeTop = (40f * density).toInt()
+        val safeBottom = (screenHeight - viewHeight - (56f * density).toInt()).coerceAtLeast(safeTop)
+        val targetY = params.y.coerceIn(safeTop, safeBottom)
+
+        val leftTuckThreshold = -(viewWidth * 0.24f)
+        val rightTuckThreshold = screenWidth - (viewWidth * 0.76f)
+
+        val targetX: Int
+        when {
+            params.x < leftTuckThreshold -> {
+                targetX = -(viewWidth * 0.48f).toInt()
+                isTuckedState.value = true
+                tuckSide = -1
+                isContinuousSessionActive.value = false
+                mainHandler.removeCallbacks(autoResumeListeningRunnable)
+                stopListening()
+            }
+
+            params.x > rightTuckThreshold -> {
+                targetX = (screenWidth - (viewWidth * 0.52f)).toInt()
+                isTuckedState.value = true
+                tuckSide = 1
+                isContinuousSessionActive.value = false
+                mainHandler.removeCallbacks(autoResumeListeningRunnable)
+                stopListening()
+            }
+
+            else -> {
+                val centerX = params.x + (viewWidth / 2f)
+                targetX = if (centerX < screenWidth / 2f) {
+                    marginPx
+                } else {
+                    (screenWidth - viewWidth - marginPx).coerceAtLeast(marginPx)
+                }
+                isTuckedState.value = false
+                tuckSide = 0
+            }
+        }
+
+        animateWindowPosition(view, params, targetX, targetY)
+    }
+
+    private fun untuckFromEdge() {
+        val view = overlayRoot ?: return
+        val params = overlayParams ?: return
+        val metrics = resources.displayMetrics
+        val density = metrics.density
+        val screenWidth = metrics.widthPixels
+        val fallbackSize = (188f * density * OverlayPreferences.settings.value.overlayScale).toInt()
+        val viewWidth = view.width.takeIf { it > 0 } ?: fallbackSize
+        val marginPx = (8f * density).toInt()
+
+        val targetX = if (tuckSide < 0) {
+            marginPx
+        } else {
+            (screenWidth - viewWidth - marginPx).coerceAtLeast(marginPx)
+        }
+        isTuckedState.value = false
+        tuckSide = 0
+        animateWindowPosition(view, params, targetX, params.y)
+    }
+
+    private fun animateWindowPosition(
+        view: FrameLayout,
+        params: WindowManager.LayoutParams,
+        targetX: Int,
+        targetY: Int
+    ) {
+        snapAnimator?.cancel()
+        val startX = params.x
+        val startY = params.y
+        snapAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 240L
+            interpolator = DecelerateInterpolator(1.6f)
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                params.x = (startX + (targetX - startX) * f).toInt()
+                params.y = (startY + (targetY - startY) * f).toInt()
+                safeUpdateLayout(view, params)
+            }
+            start()
+        }
+    }
+
+    private fun safeUpdateLayout(view: FrameLayout, params: WindowManager.LayoutParams) {
+        try {
+            if (view.isAttachedToWindow) {
+                windowManager.updateViewLayout(view, params)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun onPersonaTapped() {
+        if (isTuckedState.value) {
+            untuckFromEdge()
+            return
+        }
+
         when (conversationState.value) {
             OverlayConversationState.LISTENING -> {
+                isContinuousSessionActive.value = false
+                mainHandler.removeCallbacks(autoResumeListeningRunnable)
                 stopListening()
                 conversationState.value = OverlayConversationState.IDLE
             }
 
             OverlayConversationState.SPEAKING -> {
+                mainHandler.removeCallbacks(autoResumeListeningRunnable)
                 ttsManager.stop()
+                isContinuousSessionActive.value = OverlayPreferences.settings.value.continuousConversationEnabled
                 startVoiceListening()
             }
 
@@ -382,6 +687,8 @@ class PersonaOverlayService :
             }
 
             OverlayConversationState.IDLE -> {
+                consecutiveSilenceErrors = 0
+                isContinuousSessionActive.value = OverlayPreferences.settings.value.continuousConversationEnabled
                 startVoiceListening()
             }
         }
@@ -394,15 +701,18 @@ class PersonaOverlayService :
         ) == PackageManager.PERMISSION_GRANTED
 
         if (!hasAudioPermission) {
+            isContinuousSessionActive.value = false
             ttsManager.speak("Please enable microphone access in Mirror Persona so I can hear you.")
             return
         }
 
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            isContinuousSessionActive.value = false
             ttsManager.speak("I am here with you. Voice recognition is unavailable on this device.")
             return
         }
 
+        mainHandler.removeCallbacks(autoResumeListeningRunnable)
         stopListening()
         conversationState.value = OverlayConversationState.LISTENING
 
@@ -430,6 +740,21 @@ class PersonaOverlayService :
                     ) {
                         conversationState.value = OverlayConversationState.IDLE
                     }
+
+                    val isSilenceTimeout = error == SpeechRecognizer.ERROR_NO_MATCH ||
+                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                    if (isSilenceTimeout &&
+                        isContinuousSessionActive.value &&
+                        OverlayPreferences.settings.value.continuousConversationEnabled
+                    ) {
+                        consecutiveSilenceErrors++
+                        if (consecutiveSilenceErrors >= MAX_CONTINUOUS_SILENCE_RETRIES) {
+                            isContinuousSessionActive.value = false
+                            consecutiveSilenceErrors = 0
+                        }
+                    } else if (!isSilenceTimeout) {
+                        isContinuousSessionActive.value = false
+                    }
                 }
 
                 override fun onResults(results: Bundle?) {
@@ -438,6 +763,7 @@ class PersonaOverlayService :
                     if (spoken.isBlank()) {
                         conversationState.value = OverlayConversationState.IDLE
                     } else {
+                        consecutiveSilenceErrors = 0
                         respondToSpokenInput(spoken)
                     }
                 }
@@ -458,16 +784,88 @@ class PersonaOverlayService :
             recognizer.startListening(recognizerIntent)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start voice recognition", e)
+            isContinuousSessionActive.value = false
             conversationState.value = OverlayConversationState.IDLE
         }
     }
 
     private fun respondToSpokenInput(spokenText: String) {
+        val settings = OverlayPreferences.settings.value
+
+        if (VoiceJournalIntentParser.isStopConversationCommand(spokenText)) {
+            isContinuousSessionActive.value = false
+            mainHandler.removeCallbacks(autoResumeListeningRunnable)
+            conversationState.value = OverlayConversationState.SPEAKING
+            ttsManager.speak("Paused hands-free listening. Tap me anytime you want to talk.")
+            return
+        }
+
+        // Shift visual emotional expression immediately to mirror what the user is expressing
+        if (settings.moodReactionsEnabled) {
+            activeMoodEmotion.value = OverlayMoodEmotion.fromSpokenText(
+                text = spokenText,
+                fallback = baselineMoodEmotion.value
+            )
+        }
+
+        // Voice-to-Journal Capture from Anywhere
+        if (settings.voiceJournalCaptureEnabled) {
+            val journalIntent = VoiceJournalIntentParser.parse(spokenText)
+            if (journalIntent.isJournalCapture) {
+                val contentToSave = if (journalIntent.capturePreviousUtterance) {
+                    lastUserUtterance.trim()
+                } else {
+                    journalIntent.content
+                }
+                if (contentToSave.isBlank()) {
+                    conversationState.value = OverlayConversationState.SPEAKING
+                    ttsManager.speak("Tell me what you'd like saved, like 'Save this to my journal' followed by your thought.")
+                    return
+                }
+                val (moodLabel, moodScore) = if (journalIntent.capturePreviousUtterance) {
+                    VoiceJournalIntentParser.inferMoodFromSpokenText(contentToSave)
+                } else {
+                    journalIntent.inferredMoodLabel to journalIntent.inferredMoodScore
+                }
+
+                conversationState.value = OverlayConversationState.THINKING
+                serviceScope.launch {
+                    try {
+                        val capture = personaRepository.captureVoiceJournalFromOverlay(
+                            spokenContent = contentToSave,
+                            moodHint = moodLabel,
+                            moodScore = moodScore
+                        )
+                        if (settings.moodReactionsEnabled) {
+                            activeMoodEmotion.value = OverlayMoodEmotion.fromMoodLog(capture.moodTag, moodScore)
+                        }
+                        triggerJournalSavedPulse()
+                        conversationState.value = OverlayConversationState.SPEAKING
+                        ttsManager.speak(capture.spokenConfirmation)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Voice journal capture failed", e)
+                        conversationState.value = OverlayConversationState.SPEAKING
+                        ttsManager.speak("I couldn't save that journal note right now. Please try again.")
+                    }
+                }
+                return
+            }
+        }
+
+        lastUserUtterance = spokenText
         conversationState.value = OverlayConversationState.THINKING
         serviceScope.launch {
             try {
                 val reply = personaRepository.sendChatMessageAndReturnReply(spokenText)
                 if (reply.isNotBlank()) {
+                    if (settings.moodReactionsEnabled) {
+                        activeMoodEmotion.value = OverlayMoodEmotion.fromSpokenText(
+                            text = spokenText,
+                            fallback = OverlayMoodEmotion.fromSpokenText(reply, baselineMoodEmotion.value)
+                        )
+                    }
                     conversationState.value = OverlayConversationState.SPEAKING
                     ttsManager.speak(reply)
                 } else {
@@ -479,6 +877,14 @@ class PersonaOverlayService :
                 Log.e(TAG, "Failed to generate overlay reply", e)
                 conversationState.value = OverlayConversationState.IDLE
             }
+        }
+    }
+
+    private fun triggerJournalSavedPulse() {
+        serviceScope.launch {
+            journalSavedPulseState.value = true
+            delay(2400L)
+            journalSavedPulseState.value = false
         }
     }
 
@@ -494,6 +900,8 @@ class PersonaOverlayService :
 
     override fun onDestroy() {
         _isRunning.value = false
+        isContinuousSessionActive.value = false
+        snapAnimator?.cancel()
         mainHandler.removeCallbacksAndMessages(null)
         stopListening()
         ttsManager.shutdown()
@@ -519,7 +927,12 @@ class PersonaOverlayService :
         private const val CHANNEL_ID = "mirror_persona_overlay_channel"
         private const val NOTIFICATION_ID = 4102
         private const val LONG_PRESS_DISMISS_MS = 750L
+        private const val CONTINUOUS_TURN_PAUSE_MS = 550L
+        private const val MAX_CONTINUOUS_SILENCE_RETRIES = 2
+
         const val ACTION_STOP_OVERLAY = "com.example.overlay.ACTION_STOP_OVERLAY"
+        const val ACTION_TOGGLE_CONTINUOUS = "com.example.overlay.ACTION_TOGGLE_CONTINUOUS"
+        const val EXTRA_CHECKIN_PROMPT = "com.example.overlay.EXTRA_CHECKIN_PROMPT"
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
@@ -537,6 +950,13 @@ class PersonaOverlayService :
 
         fun start(context: Context) {
             val intent = Intent(context, PersonaOverlayService::class.java)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun startWithCheckInPrompt(context: Context, prompt: String) {
+            val intent = Intent(context, PersonaOverlayService::class.java).apply {
+                putExtra(EXTRA_CHECKIN_PROMPT, prompt)
+            }
             ContextCompat.startForegroundService(context, intent)
         }
 

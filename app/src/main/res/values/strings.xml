@@ -8,4 +8,22 @@
     <string name="overlay_permission_body">Allow "Display over other apps" so only %1$s appears floating onscreen — with no menus, input fields, or settings. Tap %1$s anytime to talk face-to-face, drag to reposition, or long-press to hide.</string>
     <string name="overlay_permission_confirm">Allow Overlay</string>
     <string name="overlay_permission_cancel">Not Now</string>
+    <string name="overlay_settings_title">Onscreen Persona &amp; Voice Controls</string>
+    <string name="overlay_settings_subtitle">Configure hands-free voice, mood reactions, edge dock, voice journaling &amp; check-ins</string>
+    <string name="overlay_continuous_title">Hands-Free Continuous Conversation</string>
+    <string name="overlay_continuous_desc">Automatically listen again after your persona finishes speaking</string>
+    <string name="overlay_mood_reactions_title">Expressive Mood &amp; Tone Reactions</string>
+    <string name="overlay_mood_reactions_desc">Shift posture, breathing, and aura color with your mood and voice tone</string>
+    <string name="overlay_edge_dock_title">Magnetic Edge Dock &amp; Half-Tuck</string>
+    <string name="overlay_edge_dock_desc">Snap cleanly to screen edges or drag past the edge to tuck halfway out of sight</string>
+    <string name="overlay_size_label">Onscreen Persona Size (Pinch to Resize Anytime)</string>
+    <string name="overlay_voice_journal_title">Voice-to-Journal Capture</string>
+    <string name="overlay_voice_journal_desc">Say "Save this to my journal..." anytime to log, tag mood, and sync to cloud</string>
+    <string name="overlay_checkins_header">Proactive Voice Check-Ins</string>
+    <string name="overlay_morning_checkin_title">Morning Intention Check-In</string>
+    <string name="overlay_evening_checkin_title">Evening Wind-Down Check-In</string>
+    <string name="overlay_autopop_title">Pop Up Onscreen Persona</string>
+    <string name="overlay_autopop_desc">Speak the reflection question directly over your screen when allowed</string>
+    <string name="overlay_try_checkin_now">Try Personalized Check-In Now</string>
+    <string name="overlay_configure_short">Overlay Controls</string>
 </resources>

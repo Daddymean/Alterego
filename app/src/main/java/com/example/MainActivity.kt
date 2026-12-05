@@ -80,6 +80,8 @@ import androidx.navigation.compose.rememberNavController
 import com.example.data.cloud.FirestoreCloudRepository
 import com.example.data.database.AppDatabase
 import com.example.data.database.PersonaState
+import com.example.overlay.CheckInScheduler
+import com.example.overlay.OverlayPreferences
 import com.example.overlay.rememberOverlayController
 import com.example.ui.CloudSyncViewModel
 import com.example.ui.JournalAnalysisViewModel
@@ -109,6 +111,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
+        OverlayPreferences.ensureLoaded(applicationContext)
+        CheckInScheduler.syncSchedules(applicationContext)
         enableEdgeToEdge()
         setContent {
             MyApplicationTheme {
@@ -225,7 +229,6 @@ fun MirrorPersonaApp(
     val currentPersona = persona ?: PersonaState()
     val totalXp = growthStats?.totalXp ?: 120
     val overlayController = rememberOverlayController(personaName = currentPersona.name)
-    val overlayController = rememberOverlayController(personaName = currentPersona.name)
 
     val isFullScreenOnboarding = currentRoute == "persona_wizard" || currentRoute == "genesis"
     val isVaultRoute = currentRoute == "vault"
@@ -337,41 +340,6 @@ fun MirrorPersonaApp(
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    }
-                                }
-
-                                IconButton(
-                                    onClick = overlayController.onToggleOverlay,
-                                    modifier = Modifier.testTag("topbar_overlay_toggle_button")
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                if (overlayController.isOverlayRunning) {
-                                                    MaterialTheme.colorScheme.primaryContainer
-                                                } else {
-                                                    androidx.compose.ui.graphics.Color.Transparent
-                                                }
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.Layers,
-                                            contentDescription = stringResource(
-                                                if (overlayController.isOverlayRunning) {
-                                                    R.string.overlay_topbar_cd_hide
-                                                } else {
-                                                    R.string.overlay_topbar_cd_show
-                                                }
-                                            ),
-                                            tint = if (overlayController.isOverlayRunning) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            }
                                         )
                                     }
                                 }
@@ -535,7 +503,8 @@ fun MirrorPersonaApp(
                                 onNavigateToMemoryVault = { navController.navigate("memory_vault") },
                                 onNavigateToSentimentDashboard = { navController.navigate("sentiment_dashboard") },
                                 isOverlayRunning = overlayController.isOverlayRunning,
-                                onToggleOverlay = overlayController.onToggleOverlay
+                                onToggleOverlay = overlayController.onToggleOverlay,
+                                onOpenOverlayControls = { navController.navigate("vault") }
                             )
                         }
                         composable(NavigationItem.Journal.route) {
@@ -593,7 +562,9 @@ fun MirrorPersonaApp(
                                 cloudSyncViewModel = cloudSyncViewModel,
                                 userDisplayName = userDisplayName,
                                 userEmail = userEmail,
-                                onSignOut = onSignOut
+                                onSignOut = onSignOut,
+                                isOverlayRunning = overlayController.isOverlayRunning,
+                                onToggleOverlay = overlayController.onToggleOverlay
                             )
                         }
                         composable("memory_vault") {

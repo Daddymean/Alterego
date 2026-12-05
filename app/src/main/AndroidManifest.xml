@@ -41,6 +41,10 @@
             android:name=".overlay.PersonaOverlayService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <receiver
+            android:name=".overlay.CheckInReminderReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

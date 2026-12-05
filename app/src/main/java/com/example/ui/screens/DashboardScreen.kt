@@ -93,7 +93,8 @@ fun DashboardScreen(
     onNavigateToMemoryVault: () -> Unit = {},
     onNavigateToSentimentDashboard: () -> Unit = {},
     isOverlayRunning: Boolean = false,
-    onToggleOverlay: () -> Unit = {}
+    onToggleOverlay: () -> Unit = {},
+    onOpenOverlayControls: () -> Unit = {}
 ) {
     val persona by viewModel.personaState.collectAsState()
     val entries by viewModel.journalEntries.collectAsState()
@@ -351,44 +352,65 @@ fun DashboardScreen(
                             }
                         }
 
-                        // Float ONLY the second person over all other device screens
-                        Button(
-                            onClick = onToggleOverlay,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("dashboard_overlay_button"),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isOverlayRunning) {
-                                    Color(0xFF2DD4BF)
-                                } else {
-                                    Color.White.copy(alpha = 0.16f)
-                                },
-                                contentColor = if (isOverlayRunning) {
-                                    Color(0xFF062C28)
-                                } else {
-                                    Color.White
-                                }
-                            )
+                        // Float ONLY the second person over all other device screens + Overlay Controls shortcut
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Layers,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = if (isOverlayRunning) {
-                                    stringResource(R.string.overlay_active_label, currentPersona.name)
-                                } else {
-                                    stringResource(R.string.overlay_launch_label, currentPersona.name)
-                                },
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Button(
+                                onClick = onToggleOverlay,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("dashboard_overlay_button"),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isOverlayRunning) {
+                                        Color(0xFF2DD4BF)
+                                    } else {
+                                        Color.White.copy(alpha = 0.16f)
+                                    },
+                                    contentColor = if (isOverlayRunning) {
+                                        Color(0xFF062C28)
+                                    } else {
+                                        Color.White
+                                    }
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Layers,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (isOverlayRunning) {
+                                        stringResource(R.string.overlay_active_label, currentPersona.name)
+                                    } else {
+                                        stringResource(R.string.overlay_launch_label, currentPersona.name)
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            IconButton(
+                                onClick = onOpenOverlayControls,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White.copy(alpha = 0.14f))
+                                    .testTag("dashboard_overlay_controls_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = stringResource(R.string.overlay_configure_short),
+                                    tint = Color(0xFF5EEAD4)
+                                )
+                            }
                         }
                     }
                 }

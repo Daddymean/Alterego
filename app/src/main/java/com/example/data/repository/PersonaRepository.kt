@@ -999,6 +999,130 @@ class PersonaRepository(private val context: Context) : JournalAnalysisRepositor
         personaResponseText
     }
 
+    data class VoiceJournalCaptureResult(
+        val savedEntry: JournalEntry,
+        val moodTag: String,
+        val spokenConfirmation: String,
+        val syncedToCloud: Boolean
+    )
+
+    /**
+     * Captures a spoken reflection directly from the floating onscreen persona overlay,
+     * logs a mood-tagged journal entry, updates Memory & Context, and syncs to Firebase
+     * if the user is signed in.
+     */
+    suspend fun captureVoiceJournalFromOverlay(
+        spokenContent: String,
+        moodHint: String,
+        moodScore: Int
+    ): VoiceJournalCaptureResult = withContext(Dispatchers.IO) {
+        val cleanContent = spokenContent.trim()
+        val firstOutcome = submitDailyJournalEntry(
+            title = "",
+            content = cleanContent,
+            moodHint = moodHint,
+            moodScore = moodScore.coerceIn(1, 5),
+            energyLevel = 3,
+            moodNote = "Captured via onscreen voice companion",
+            prompt = "Onscreen Voice Capture",
+            tags = "Voice, Overlay, Reflection",
+            allowOfflineFallback = false
+        )
+
+        val savedOutcome = when (firstOutcome) {
+            is DailyJournalSubmissionOutcome.Saved -> firstOutcome
+            is DailyJournalSubmissionOutcome.AiFailure -> {
+                val fallback = submitDailyJournalEntry(
+                    title = "",
+                    content = cleanContent,
+                    moodHint = moodHint,
+                    moodScore = moodScore.coerceIn(1, 5),
+                    energyLevel = 3,
+                    moodNote = "Captured via onscreen voice companion",
+                    prompt = "Onscreen Voice Capture",
+                    tags = "Voice, Overlay, Reflection",
+                    allowOfflineFallback = true
+                )
+                fallback as DailyJournalSubmissionOutcome.Saved
+            }
+        }
+
+        // Best-effort instant Firebase cloud sync when authenticated
+        var syncedToCloud = false
+        val currentUser = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
+        if (currentUser != null) {
+            runCatching {
+                val cloudRepo = com.example.data.cloud.FirestoreCloudRepository(context)
+                val latestMoods = dao.getRecentMoodLogsSync(3)
+                cloudRepo.syncJournalEntriesToCloud(listOf(savedOutcome.entry))
+                if (latestMoods.isNotEmpty()) {
+                    cloudRepo.syncMoodLogsToCloud(latestMoods)
+                }
+                if (savedOutcome.savedMemories.isNotEmpty()) {
+                    cloudRepo.syncMemoriesToCloud(savedOutcome.savedMemories)
+                }
+                syncedToCloud = true
+            }
+        }
+
+        val shortInsight = savedOutcome.reflectiveInsight
+            .replace("\n", " ")
+            .trim()
+            .take(190)
+        val cloudNote = if (syncedToCloud) " and synced to your cloud vault" else ""
+        val spokenConfirmation = buildString {
+            append("Saved to your journal under ${savedOutcome.sentiment}$cloudNote. ")
+            if (shortInsight.isNotBlank()) {
+                append(shortInsight)
+            }
+        }.trim()
+
+        VoiceJournalCaptureResult(
+            savedEntry = savedOutcome.entry,
+            moodTag = savedOutcome.sentiment,
+            spokenConfirmation = spokenConfirmation,
+            syncedToCloud = syncedToCloud
+        )
+    }
+
+    /**
+     * Generates a personalized morning intention or evening wind-down voice check-in
+     * grounded in the user's recent journal themes, memories, and latest mood.
+     */
+    suspend fun buildPersonalizedCheckInPrompt(slot: String): Pair<String, String> = withContext(Dispatchers.IO) {
+        ensureInitialPersonaState()
+        val persona = dao.getPersonaStateSync() ?: PersonaState()
+        val digest = dao.getMemoryDigestSync()
+        val recentEntries = dao.getRecentEntriesSync(3)
+        val latestMood = dao.getRecentMoodLogsSync(1).firstOrNull()
+
+        val themeSnippet = digest?.activeThemes
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.firstOrNull { it.isNotBlank() }
+            ?: recentEntries.firstOrNull()?.cognitivePattern?.takeIf { it.isNotBlank() }
+
+        val recentTopic = recentEntries.firstOrNull()?.title?.takeIf { it.isNotBlank() }
+        val isMorning = slot.equals("MORNING", ignoreCase = true)
+
+        val prompt = when {
+            isMorning && themeSnippet != null ->
+                "Good morning. Thinking about your recent focus on $themeSnippet—what is one honest intention you want to protect today?"
+            isMorning && recentTopic != null ->
+                "Good morning. Following up on '$recentTopic', what matters most as you step into today?"
+            isMorning ->
+                "Good morning. Before the day pulls you in ten directions, what is one clear intention you want to anchor today?"
+            !isMorning && latestMood != null && themeSnippet != null ->
+                "Evening check-in. You were feeling ${latestMood.moodLabel.lowercase(Locale.US)} earlier around $themeSnippet—how did today actually unfold?"
+            !isMorning && recentTopic != null ->
+                "Evening wind-down. Looking back on today after '$recentTopic', what thought or moment deserves to be unpacked before you rest?"
+            else ->
+                "Evening wind-down. What was the most honest moment of your day, and what are you ready to set down tonight?"
+        }
+
+        persona.name to prompt
+    }
+
     suspend fun generateNewSimulation() = withContext(Dispatchers.IO) {
         val currentPersona = dao.getPersonaStateSync() ?: PersonaState()
         val simResult = geminiService.generateDecisionScenario(currentPersona)
