@@ -1,6 +1,11 @@
 package com.example
 
+import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.lifecycle.ViewModelProvider
+import com.example.ui.PersonaViewModel
+import com.example.ui.JournalAnalysisViewModel
+import com.example.ui.theme.MyApplicationTheme
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -19,13 +24,36 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = RobolectricDeviceQualifiers.Pixel8, sdk = [36])
-class MainActivityRenderTest {
-
+class MainActivityStartupTest {
     @get:Rule
     val composeTestRule = createAndroidComposeRule<MainActivity>()
 
     @Test
+    fun missingFirebaseConfigurationFailsClosed() {
+        composeTestRule.onNodeWithTag("firebase_configuration_missing").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_active_persona_card").assertDoesNotExist()
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = RobolectricDeviceQualifiers.Pixel8, sdk = [36])
+class MainActivityRenderTest {
+
+    @get:Rule
+    val composeTestRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
     fun verifyMainActivityRendersAllPrimaryTabs() {
+        // Exercise the authenticated UI directly, without real Firebase credentials.
+        val activity = composeTestRule.activity
+        val persona = ViewModelProvider(activity, PersonaViewModel.Factory)[PersonaViewModel::class.java]
+        val analysis = ViewModelProvider(activity, JournalAnalysisViewModel.Factory)[JournalAnalysisViewModel::class.java]
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                MirrorPersonaApp(viewModel = persona, journalAnalysisViewModel = analysis)
+            }
+        }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Mirror Persona", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("dashboard_active_persona_card").assertIsDisplayed()
