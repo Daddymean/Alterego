@@ -23,7 +23,8 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          # Robolectric API 36 requires Java 21; app bytecode target stays unchanged.
+          java-version: '21'
       # GitHub's Ubuntu runner already provides modern Android command-line tools.
       # Do not request the retired SDK package named "tools".
       - name: Install Android SDK
