@@ -28,7 +28,6 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Insights
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SentimentSatisfied
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
@@ -56,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.analytics.DemoSentimentPreview
 import com.example.data.analytics.EmotionalPatternInsight
 import com.example.data.analytics.SentimentAnalyticsEngine
 import com.example.data.analytics.SentimentDashboardSummary
@@ -101,8 +101,7 @@ fun SentimentDashboardScreen(
                 selectedTimeframe = selectedTimeframe,
                 onSelectTimeframe = { selectedTimeframeName = it.name },
                 onNavigateToJournal = onNavigateToJournal,
-                onNavigateToChatWithPrompt = onNavigateToChatWithPrompt,
-                onLoadDemoData = { viewModel.loadBetaTestDemoData() }
+                onNavigateToChatWithPrompt = onNavigateToChatWithPrompt
             )
         }
         item {
@@ -118,13 +117,33 @@ fun SentimentDashboardSections(
     onSelectTimeframe: (SentimentTimeframe) -> Unit,
     onNavigateToJournal: () -> Unit,
     onNavigateToChatWithPrompt: (String) -> Unit,
-    onLoadDemoData: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var preview by rememberSaveable { mutableStateOf(false) }
+    val previewNow = remember { System.currentTimeMillis() }
+    val visibleSummary = if (preview) {
+        remember(selectedTimeframe, previewNow) {
+            DemoSentimentPreview.summary(selectedTimeframe, previewNow)
+        }
+    } else summary
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        OutlinedButton(
+            onClick = { preview = !preview },
+            modifier = Modifier.fillMaxWidth().testTag("btn_empty_load_demo_moods")
+        ) {
+            Text(if (preview) "Return to my data" else "Preview sample charts")
+        }
+        if (preview) {
+            Text(
+                "Sample data only. Nothing is saved or sent to AI.",
+                modifier = Modifier.testTag("sentiment_demo_preview_banner"),
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+
         // 1. Header Banner + Timeframe Filter
         Card(
             modifier = Modifier
@@ -174,8 +193,8 @@ fun SentimentDashboardSections(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = if (summary.totalRecords > 0) {
-                                    "${summary.totalRecords} sentiment logs across ${summary.activeDaysCount} active days"
+                                text = if (visibleSummary.totalRecords > 0) {
+                                    "${visibleSummary.totalRecords} sentiment logs across ${visibleSummary.activeDaysCount} active days"
                                 } else {
                                     "Visualize sentiment trajectory, stability & weekly rhythms"
                                 },
@@ -185,7 +204,7 @@ fun SentimentDashboardSections(
                         }
                     }
 
-                    if (summary.longestStreakDays > 0) {
+                    if (visibleSummary.longestStreakDays > 0) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surface
@@ -202,7 +221,7 @@ fun SentimentDashboardSections(
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = "${summary.longestStreakDays}d run",
+                                    text = "${visibleSummary.longestStreakDays}d run",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -237,37 +256,36 @@ fun SentimentDashboardSections(
         }
 
         // 2. Summary Statistics 2x2 Bento Grid
-        SummaryStatisticsBentoGrid(summary = summary)
+        SummaryStatisticsBentoGrid(summary = visibleSummary)
 
-        if (summary.totalRecords == 0) {
+        if (visibleSummary.totalRecords == 0) {
             // Friendly First-Launch Empty State
             SentimentEmptyStateCard(
-                onLogMoodNow = onNavigateToJournal,
-                onLoadDemoData = onLoadDemoData
+                onLogMoodNow = onNavigateToJournal
             )
         } else {
             // 3. Interactive Dual-Series Area & Line Chart (Mood + Energy over Time)
             SentimentTrajectoryAreaChartCard(
-                dailySeries = summary.dailySeries,
-                avgMoodScore = summary.avgMoodScore
+                dailySeries = visibleSummary.dailySeries,
+                avgMoodScore = visibleSummary.avgMoodScore
             )
 
             // 4. Interactive Sentiment Distribution Donut Chart
             SentimentDistributionDonutCard(
-                slices = summary.distribution,
-                totalRecords = summary.totalRecords
+                slices = visibleSummary.distribution,
+                totalRecords = visibleSummary.totalRecords
             )
 
             // 5. Day-of-Week Emotional Rhythm Grouped Bar Chart
             WeeklyRhythmBarChartCard(
-                weekdayBars = summary.weekdayRhythm
+                weekdayBars = visibleSummary.weekdayRhythm
             )
 
             // 6. Automated Emotional Growth Pattern Callouts
-            if (summary.patternInsights.isNotEmpty()) {
+            if (!preview && visibleSummary.patternInsights.isNotEmpty()) {
                 EmotionalGrowthPatternsCard(
-                    insights = summary.patternInsights,
-                    summary = summary,
+                    insights = visibleSummary.patternInsights,
+                    summary = visibleSummary,
                     onNavigateToJournal = onNavigateToJournal,
                     onNavigateToChatWithPrompt = onNavigateToChatWithPrompt
                 )
@@ -412,8 +430,7 @@ private fun SentimentKpiTile(
 
 @Composable
 private fun SentimentEmptyStateCard(
-    onLogMoodNow: () -> Unit,
-    onLoadDemoData: () -> Unit
+    onLogMoodNow: () -> Unit
 ) {
     Card(
         modifier = Modifier
@@ -476,18 +493,6 @@ private fun SentimentEmptyStateCard(
                     Text("Log Mood", maxLines = 1)
                 }
 
-                OutlinedButton(
-                    onClick = onLoadDemoData,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("btn_empty_load_demo_moods"),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Load Demo", maxLines = 1)
-                }
             }
         }
     }

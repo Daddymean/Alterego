@@ -1206,13 +1206,6 @@ class PersonaViewModel(application: Application) : AndroidViewModel(application)
         _demoNotification.value = null
     }
 
-    fun loadBetaTestDemoData() {
-        viewModelScope.launch {
-            val msg = repository.loadBetaTestDemoData()
-            _demoNotification.value = msg
-        }
-    }
-
     fun resetToGrimPersona() {
         viewModelScope.launch {
             repository.resetToGrimPersona()
