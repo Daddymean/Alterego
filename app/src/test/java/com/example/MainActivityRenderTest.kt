@@ -12,6 +12,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasTestTag
 import com.github.takahirom.roborazzi.RobolectricDeviceQualifiers
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Rule
@@ -104,6 +106,8 @@ class MainActivityRenderTest {
 
         composeTestRule.onNodeWithTag("topbar_vault_button").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_vault_list")
+            .performScrollToNode(hasTestTag("phone_learning_card"))
         composeTestRule.onNodeWithTag("phone_learning_card").assertIsDisplayed()
         composeTestRule.onRoot().captureRoboImage(filePath = "src/test/screenshots/main_vault.png")
 
