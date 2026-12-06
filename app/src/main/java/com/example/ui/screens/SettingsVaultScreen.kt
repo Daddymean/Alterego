@@ -151,6 +151,7 @@ fun SettingsVaultScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .testTag("settings_vault_list")
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -201,7 +202,7 @@ fun SettingsVaultScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Your journal reflections, decision history, and persona profiles remain encrypted on-device inside your Room database.",
+                            text = "Your journal reflections, decision history, and persona profiles are stored in the app-private Room database. Database-level encryption is not currently enabled.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.9f)
                         )
