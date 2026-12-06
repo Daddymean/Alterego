@@ -36,7 +36,6 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -57,6 +56,12 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
 private const val AUTH_TAG = "Auth"
+
+// The Google Services plugin only generates this resource for configured builds.
+internal fun Context.googleWebClientId(): String? {
+    val id = resources.getIdentifier("default_web_client_id", "string", packageName)
+    return if (id == 0) null else getString(id).takeIf { it.isNotBlank() }
+}
 
 internal tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -86,9 +91,7 @@ fun attemptAutoSignIn(
         onAuthSuccess()
         return
     }
-    val clientId = try {
-        context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
+    val clientId = context.googleWebClientId() ?: run {
         onUnauthenticated()
         return
     }
@@ -197,9 +200,7 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
-    val clientId = try {
-        context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
+    val clientId = context.googleWebClientId() ?: run {
         onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
         return
     }

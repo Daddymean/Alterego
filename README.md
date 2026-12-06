@@ -38,8 +38,8 @@ Built with modern Android, Jetpack Compose, Material Design 3, local Room persis
 
 ### 5. Private & Offline-First
 - Local data persistence with Android Room Database (`JournalEntry`, `PersonaState`, `PersonaInsightEntity`, `GrowthStrategy`, `DecisionSimulation`).
-- Zero unsolicited external tracking or unencrypted cloud dependencies.
-- API keys are injected securely via `BuildConfig.GEMINI_API_KEY`.
+- Local capture does not automatically upload journals to Firestore; explicit backup remains available. AI-assisted processing can still send content to configured cloud AI services.
+- Development API keys are injected via `BuildConfig.GEMINI_API_KEY`; they are extractable from APKs. Do not distribute builds containing privileged keys.
 
 ---
 
@@ -47,7 +47,7 @@ Built with modern Android, Jetpack Compose, Material Design 3, local Room persis
 
 - **UI Framework**: Jetpack Compose with Material Design 3 (M3) dynamic theming.
 - **Architecture**: MVVM with unidirectional data flow (Kotlin Coroutines, `StateFlow`, `SharingStarted.WhileSubscribed`).
-- **Persistence**: Room Database with SQLite for encrypted local storage.
+- **Persistence**: Room Database with SQLite. Database-level encryption is not implemented. Android automatic backup is disabled; explicit Firebase backup remains available. Missing migration paths fail closed rather than wiping data.
 - **Networking & AI**: Retrofit, OkHttp (60s timeout, exponential backoff), and Google Gemini REST API (`gemini-3.1-pro-preview`).
 - **Audio / Speech**: Android Text-to-Speech (`TtsManager`) for auditory playback of reflections and insights.
 - **Testing**: Robolectric local JVM testing and Roborazzi screenshot regression verification.
@@ -58,7 +58,7 @@ Built with modern Android, Jetpack Compose, Material Design 3, local Room persis
 
 1. **Prerequisites**:
    - Android Studio Hedgehog (2023.1.1) or newer.
-   - Android SDK 35 (compileSdk 35, minSdk 26).
+   - Android SDK 36 with minor API level 1 (compileSdk 36.1, minSdk 24).
    - JDK 17 or newer.
 
 2. **Gemini API Key**:

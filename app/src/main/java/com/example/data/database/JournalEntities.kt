@@ -309,6 +309,9 @@ interface JournalDao {
     @Query("SELECT * FROM chat_messages ORDER BY timestamp ASC")
     fun getChatMessages(): Flow<List<ChatMessage>>
 
+    @Query("SELECT * FROM chat_messages ORDER BY timestamp DESC, id DESC LIMIT :limit")
+    suspend fun getRecentChatMessages(limit: Int): List<ChatMessage>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertChatMessage(message: ChatMessage)
 
@@ -532,7 +535,7 @@ interface JournalDao {
         DailyMoodLogEntity::class
     ],
     version = 7,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun journalDao(): JournalDao
@@ -543,11 +546,12 @@ abstract class AppDatabase : RoomDatabase() {
 
         fun getInstance(context: android.content.Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
+                INSTANCE?.let { return@synchronized it }
                 val instance = androidx.room.Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "mirror_persona_db"
-                ).fallbackToDestructiveMigration(true).build()
+                ).build()
                 INSTANCE = instance
                 instance
             }
