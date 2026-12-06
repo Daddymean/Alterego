@@ -102,6 +102,7 @@ import com.example.ui.screens.SettingsVaultScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.util.configureAppCheck
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -116,7 +117,15 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             MyApplicationTheme {
-                MirrorPersonaAuthGate()
+                if (FirebaseApp.getApps(this@MainActivity).none { it.name == FirebaseApp.DEFAULT_APP_NAME }) {
+                    Surface(modifier = Modifier.fillMaxSize()) {
+                        Box(modifier = Modifier.padding(24.dp), contentAlignment = Alignment.Center) {
+                            Text("Firebase configuration missing. Configure this build before signing in.", modifier = Modifier.testTag("firebase_configuration_missing"))
+                        }
+                    }
+                } else {
+                    MirrorPersonaAuthGate()
+                }
             }
         }
     }
