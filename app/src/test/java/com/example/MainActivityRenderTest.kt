@@ -11,6 +11,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasTestTag
@@ -31,9 +33,24 @@ class MainActivityStartupTest {
     val composeTestRule = createAndroidComposeRule<MainActivity>()
 
     @Test
+    fun offlineDraftSurvivesActivityRecreation() {
+        composeTestRule.onNodeWithTag("open_offline_journal").performClick()
+        composeTestRule.onNodeWithTag("offline_journal_title").performScrollTo().performTextInput("Synthetic title")
+        composeTestRule.onNodeWithTag("offline_journal_body").performScrollTo().performTextInput("Synthetic draft")
+        composeTestRule.activityRule.scenario.recreate()
+        composeTestRule.onNodeWithTag("offline_journal_title").performScrollTo().assertTextContains("Synthetic title")
+        composeTestRule.onNodeWithTag("offline_journal_body").performScrollTo().assertTextContains("Synthetic draft")
+    }
+
+    @Test
     fun missingFirebaseConfigurationFailsClosed() {
         composeTestRule.onNodeWithTag("firebase_configuration_missing").assertIsDisplayed()
         composeTestRule.onNodeWithTag("dashboard_active_persona_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("open_offline_journal").performClick()
+        composeTestRule.onNodeWithTag("offline_journal_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_active_persona_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("offline_journal_exit").performClick()
+        composeTestRule.onNodeWithTag("firebase_configuration_missing").assertIsDisplayed()
     }
 }
 
