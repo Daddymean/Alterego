@@ -335,8 +335,7 @@ fun ArenaGrowthScreen(
                         selectedTimeframe = sentimentTimeframe,
                         onSelectTimeframe = { sentimentTimeframe = it },
                         onNavigateToJournal = onNavigateToJournal,
-                        onNavigateToChatWithPrompt = onNavigateToChatWithPrompt,
-                        onLoadDemoData = { viewModel.loadBetaTestDemoData() }
+                        onNavigateToChatWithPrompt = onNavigateToChatWithPrompt
                     )
                 }
             }

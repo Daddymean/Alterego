@@ -52,7 +52,6 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -189,14 +188,6 @@ fun PersonaChatScreen(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(
-                            onClick = { viewModel.loadBetaTestDemoData() },
-                            modifier = Modifier.height(40.dp).testTag("chat_load_demo_button"),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp)
-                        ) {
-                            Text("Demo", style = MaterialTheme.typography.labelSmall)
-                        }
-                        Spacer(Modifier.width(4.dp))
                         IconButton(
                             onClick = {
                                 imagePickerLauncher.launch(

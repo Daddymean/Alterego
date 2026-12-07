@@ -116,10 +116,15 @@ class MainActivityRenderTest {
         composeTestRule.onNodeWithTag("topbar_sentiment_dashboard_button").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("sentiment_dashboard_screen").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("sentiment_kpi_grid").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("btn_empty_load_demo_moods").performClick()
+        composeTestRule.onNodeWithTag("sentiment_kpi_grid").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_empty_load_demo_moods").performScrollTo().performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("sentiment_trajectory_chart_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("sentiment_demo_preview_banner").assertExists()
+        composeTestRule.onNodeWithTag("sentiment_trajectory_chart_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_dashboard_spar_patterns").assertDoesNotExist()
         composeTestRule.onRoot().captureRoboImage(filePath = "src/test/screenshots/main_sentiment_dashboard.png")
+        composeTestRule.onNodeWithTag("btn_empty_load_demo_moods").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("sentiment_demo_preview_banner").assertDoesNotExist()
     }
 }

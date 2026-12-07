@@ -228,11 +228,8 @@ fun DashboardScreen(
                                 color = Color(0xFF2DD4BF).copy(alpha = 0.22f),
                                 border = BorderStroke(1.dp, Color(0xFF5EEAD4).copy(alpha = 0.45f)),
                                 modifier = Modifier
-                                    .clickable {
-                                        viewModel.loadBetaTestDemoData()
-                                        onNavigateToChat()
-                                    }
-                                    .testTag("btn_load_beta_test_data")
+                                    .clickable(onClick = onNavigateToSentimentDashboard)
+                                    .testTag("btn_open_mood_charts")
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -246,7 +243,7 @@ fun DashboardScreen(
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Text(
-                                        text = "Try Demo",
+                                        text = "Mood Charts",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = Color(0xFFCCFBF1)
