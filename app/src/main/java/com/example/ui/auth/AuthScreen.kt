@@ -32,6 +32,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,7 +60,8 @@ import com.example.R
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit
+    onAuthSuccess: () -> Unit,
+    onOpenOfflineJournal: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -161,7 +163,7 @@ fun AuthScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Your evolving AI reflection companion, synced privately to your Google account.",
+                        text = "Your evolving AI reflection companion, with optional cloud backup.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -186,7 +188,7 @@ fun AuthScreen(
                     AuthFeatureRow(
                         icon = Icons.Filled.CloudDone,
                         title = "Private Cloud Backup & Restore",
-                        subtitle = "Keep your journal entries, daily moods, and long-term persona memories synced across devices."
+                        subtitle = "Explicit backup and restore are available after sign-in."
                     )
                     AuthFeatureRow(
                         icon = Icons.Filled.Insights,
@@ -195,8 +197,8 @@ fun AuthScreen(
                     )
                     AuthFeatureRow(
                         icon = Icons.Filled.Lock,
-                        title = "Zero-Trust Account Isolation",
-                        subtitle = "Protected by per-user Firestore security rules tied exclusively to your Google identity."
+                        title = "Google account sign-in",
+                        subtitle = "Cloud access requires sign-in. Local account isolation is still being developed."
                     )
                 }
             }
@@ -230,6 +232,13 @@ fun AuthScreen(
                     errorMessage = msg
                 }
             )
+
+            OutlinedButton(
+                onClick = onOpenOfflineJournal,
+                modifier = Modifier.fillMaxWidth().testTag("open_offline_journal")
+            ) {
+                Text("Open offline journal")
+            }
 
             errorMessage?.let { msg ->
                 Surface(

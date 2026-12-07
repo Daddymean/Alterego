@@ -34,6 +34,11 @@ class MainActivityStartupTest {
     fun missingFirebaseConfigurationFailsClosed() {
         composeTestRule.onNodeWithTag("firebase_configuration_missing").assertIsDisplayed()
         composeTestRule.onNodeWithTag("dashboard_active_persona_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("open_offline_journal").performClick()
+        composeTestRule.onNodeWithTag("offline_journal_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_active_persona_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("offline_journal_exit").performClick()
+        composeTestRule.onNodeWithTag("firebase_configuration_missing").assertIsDisplayed()
     }
 }
 

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,6 +52,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -87,6 +92,7 @@ import com.example.ui.CloudSyncViewModel
 import com.example.ui.JournalAnalysisViewModel
 import com.example.ui.PersonaViewModel
 import com.example.ui.auth.AuthScreen
+import com.example.ui.screens.OfflineJournalScreen
 import com.example.ui.auth.authStateFlow
 import com.example.ui.auth.signOutFromFirebase
 import com.example.ui.components.MemoryVaultScreen
@@ -113,18 +119,26 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
         OverlayPreferences.ensureLoaded(applicationContext)
-        CheckInScheduler.syncSchedules(applicationContext)
         enableEdgeToEdge()
         setContent {
             MyApplicationTheme {
-                if (FirebaseApp.getApps(this@MainActivity).none { it.name == FirebaseApp.DEFAULT_APP_NAME }) {
+                var offline by rememberSaveable { mutableStateOf(false) }
+                if (offline) {
+                    OfflineJournalScreen(onExit = { offline = false })
+                } else if (FirebaseApp.getApps(this@MainActivity).none { it.name == FirebaseApp.DEFAULT_APP_NAME }) {
                     Surface(modifier = Modifier.fillMaxSize()) {
                         Box(modifier = Modifier.padding(24.dp), contentAlignment = Alignment.Center) {
-                            Text("Firebase configuration missing. Configure this build before signing in.", modifier = Modifier.testTag("firebase_configuration_missing"))
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                Text("Firebase configuration missing. Configure this build before signing in.", modifier = Modifier.testTag("firebase_configuration_missing"))
+                                Text("You can keep a separate offline journal without signing in.")
+                                Button(onClick = { offline = true }, modifier = Modifier.testTag("open_offline_journal")) {
+                                    Text("Open offline journal")
+                                }
+                            }
                         }
                     }
                 } else {
-                    MirrorPersonaAuthGate()
+                    MirrorPersonaAuthGate(onOpenOfflineJournal = { offline = true })
                 }
             }
         }
@@ -133,13 +147,14 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun MirrorPersonaAuthGate(
-    auth: FirebaseAuth = Firebase.auth
+    auth: FirebaseAuth = Firebase.auth,
+    onOpenOfflineJournal: () -> Unit = {}
 ) {
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
 
     if (user == null) {
-        AuthScreen(onAuthSuccess = {})
+        AuthScreen(onAuthSuccess = {}, onOpenOfflineJournal = onOpenOfflineJournal)
     } else {
         val uid = user.uid
         val displayName = user.displayName?.takeIf { it.isNotBlank() }
@@ -151,6 +166,7 @@ fun MirrorPersonaAuthGate(
         val authScope = rememberCoroutineScope()
 
         key(uid) {
+            LaunchedEffect(uid) { CheckInScheduler.syncSchedules(context.applicationContext) }
             val personaVm: PersonaViewModel = viewModel(
                 key = "persona_$uid",
                 factory = PersonaViewModel.Factory
