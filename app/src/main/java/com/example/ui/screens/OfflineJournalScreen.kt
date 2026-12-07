@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -38,8 +39,8 @@ internal fun OfflineJournalScreen(onExit: () -> Unit) {
     val store = remember(context) { OfflineJournalStore.getInstance(context) }
     val entries by store.entries.collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
-    var title by remember { mutableStateOf("") }
-    var body by remember { mutableStateOf("") }
+    var title by rememberSaveable { mutableStateOf("") }
+    var body by rememberSaveable { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
 
