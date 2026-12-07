@@ -21,3 +21,5 @@ debug.keystore.base64
 *.apk
 *.aab
 *-debug.log
+app/google-services.json
+alterego-test.keystore

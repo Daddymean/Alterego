@@ -1,0 +1,113 @@
+name: Firebase configured test APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      fingerprints_only:
+        description: 'Print public test signing fingerprints without building an APK'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  configured:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Restore dedicated test signing key
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ALTEREGO_TEST_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$KEYSTORE_B64" ]]; then
+            echo "::error::Set ALTEREGO_TEST_KEYSTORE_B64 to a dedicated Android debug keystore."
+            exit 1
+          fi
+          mkdir -p "$HOME/.android" .build-outputs
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$HOME/.android/debug.keystore"
+          keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | grep -E 'SHA1:|SHA256:' | tee .build-outputs/signing-fingerprints.txt
+      - name: Install Android SDK
+        if: ${{ !inputs.fingerprints_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk_root"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then sdkmanager="$(command -v sdkmanager)"; fi
+          "$sdkmanager" --sdk_root="$sdk_root" 'platforms;android-36.1' 'platforms;android-36' 'build-tools;36.0.0'
+          test -f "$sdk_root/platforms/android-36.1/android.jar"
+      - uses: gradle/actions/setup-gradle@v4
+        if: ${{ !inputs.fingerprints_only }}
+      - name: Verify unconfigured baseline
+        if: ${{ !inputs.fingerprints_only }}
+        run: bash gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug
+      - name: Restore Firebase Android configuration
+        if: ${{ !inputs.fingerprints_only }}
+        shell: bash
+        env:
+          FIREBASE_CONFIG: ${{ secrets.ALTEREGO_GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$FIREBASE_CONFIG" ]]; then
+            echo "::error::Set ALTEREGO_GOOGLE_SERVICES_JSON to the updated Firebase Android configuration."
+            exit 1
+          fi
+          printf '%s' "$FIREBASE_CONFIG" > app/google-services.json
+          python3 - <<'PY'
+          import json, sys
+          try:
+              with open("app/google-services.json") as f:
+                  cfg = json.load(f)
+              clients = [c for c in cfg["client"] if c["client_info"]["android_client_info"]["package_name"] == "com.aistudio.mirrorpersona.zkvypw"]
+              assert len(clients) == 1
+              assert any(c.get("client_type") == 3 and c.get("client_id") for c in clients[0].get("oauth_client", []))
+          except Exception:
+              sys.exit("Invalid Firebase configuration: expected app package and Google web OAuth client.")
+          PY
+      - name: Build configured APK and run lint
+        if: ${{ !inputs.fingerprints_only }}
+        run: bash gradlew --no-daemon clean assembleDebug lintDebug
+      - name: Verify configured APK and record identity
+        if: ${{ !inputs.fingerprints_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          "$sdk_root/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk" > .build-outputs/apk-signing.txt
+          expected="$(grep 'SHA256:' .build-outputs/signing-fingerprints.txt | awk '{print $2}' | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          actual="$(awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}' .build-outputs/apk-signing.txt)"
+          test -n "$expected"
+          test "$expected" = "$actual"
+          git rev-parse HEAD > .build-outputs/commit.txt
+          sha256sum "$apk" > .build-outputs/apk-sha256.txt
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: firebase-test-identity-${{ github.run_id }}
+          path: .build-outputs/
+          include-hidden-files: true
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ success() && !inputs.fingerprints_only }}
+        with:
+          name: alterego-firebase-debug-${{ github.run_id }}
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Remove local configuration and signing key
+        if: always()
+        run: rm -f app/google-services.json "$HOME/.android/debug.keystore"
