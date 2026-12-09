@@ -92,6 +92,7 @@ import com.example.ui.CloudSyncViewModel
 import com.example.ui.JournalAnalysisViewModel
 import com.example.ui.PersonaViewModel
 import com.example.ui.auth.AuthScreen
+import com.example.ui.screens.OfflineGrimScreen
 import com.example.ui.screens.OfflineJournalScreen
 import com.example.ui.auth.authStateFlow
 import com.example.ui.auth.signOutFromFirebase
@@ -123,14 +124,20 @@ class MainActivity : ComponentActivity() {
         setContent {
             MyApplicationTheme {
                 var offline by rememberSaveable { mutableStateOf(false) }
-                if (offline) {
+                var grim by rememberSaveable { mutableStateOf(false) }
+                if (grim) {
+                    OfflineGrimScreen(onExit = { grim = false })
+                } else if (offline) {
                     OfflineJournalScreen(onExit = { offline = false })
                 } else if (FirebaseApp.getApps(this@MainActivity).none { it.name == FirebaseApp.DEFAULT_APP_NAME }) {
                     Surface(modifier = Modifier.fillMaxSize()) {
                         Box(modifier = Modifier.padding(24.dp), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                                 Text("Firebase configuration missing. Configure this build before signing in.", modifier = Modifier.testTag("firebase_configuration_missing"))
-                                Text("You can keep a separate offline journal without signing in.")
+                                Text("Open the offline journal or set up on-device Grim chat without an account.")
+                                Button(onClick = { grim = true }, modifier = Modifier.testTag("open_offline_grim")) {
+                                    Text("Chat with Grim")
+                                }
                                 Button(onClick = { offline = true }, modifier = Modifier.testTag("open_offline_journal")) {
                                     Text("Open offline journal")
                                 }
