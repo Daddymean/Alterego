@@ -35,4 +35,41 @@ class GrimConversationTest {
         assertTrue(prompt.contains("Previous reply"))
         assertTrue(prompt.contains("Current message"))
     }
+
+    @Test fun rephrasedQuestionGetsOneAnswerFirstRetry() = runTest {
+        val history = listOf(GrimExchange("A dilemma", "What feels like the biggest obstacle?"))
+        val prompts = mutableListOf<String>()
+        val reply = generateGrimReply(history, "Tell me what to do next.") { prompt ->
+            prompts += prompt
+            if (prompts.size == 1) "What feels like the biggest obstacle right now?"
+            else "Pick the smallest reversible step and do it before dinner."
+        }
+        assertEquals(2, prompts.size)
+        assertTrue(prompts[0].contains("Answer the latest message first"))
+        assertTrue(prompts[1].contains("Do not ask any follow-up questions"))
+        assertEquals("Pick the smallest reversible step and do it before dinner.", reply)
+    }
+
+    @Test fun repeatedRetryKeepsTheUsefulPartWithoutTheQuestion() = runTest {
+        val history = listOf(GrimExchange("A dilemma", "What is stopping you?"))
+        var calls = 0
+        val reply = generateGrimReply(history, "I already told you.") {
+            calls++
+            if (calls == 1) "Set a ten-minute timer. What is stopping you?"
+            else "What is stopping you?"
+        }
+        assertEquals(2, calls)
+        assertEquals("Set a ten-minute timer.", reply)
+    }
+
+    @Test fun genuinelyNewQuestionDoesNotTriggerAnotherGeneration() = runTest {
+        val history = listOf(GrimExchange("A dilemma", "What is stopping you?"))
+        var calls = 0
+        val reply = generateGrimReply(history, "Help me choose a phone plan.") {
+            calls++
+            "Compare the monthly costs. What is your current data limit?"
+        }
+        assertEquals(1, calls)
+        assertTrue(reply.endsWith("What is your current data limit?"))
+    }
 }

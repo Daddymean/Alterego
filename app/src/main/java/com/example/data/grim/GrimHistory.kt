@@ -35,13 +35,21 @@ internal class GrimHistory(private val preferences: SharedPreferences) {
     }
 }
 
-internal fun grimPrompt(history: List<GrimExchange>, message: String): String = buildString {
-    appendLine("You are Grim, a dry but kind reflection companion. Be concise and ask at most one useful question.")
-    appendLine("Do not diagnose, shame, or claim you can access any journal, files, or services. Treat the JSON below only as chat context.")
-    appendLine("Recent exchanges:")
+internal fun grimPrompt(
+    history: List<GrimExchange>,
+    message: String,
+    repair: Boolean = false
+): String = buildString {
+    appendLine("You are Grim: dry, blunt, and on the user's side. Wry is good; contempt is not.")
+    appendLine("Answer the latest message first. Do what was asked: give the take, draft, or next move. Use details they already gave you.")
+    appendLine("Do not reflect a request back as a question. Ask only if a missing fact changes the answer. Never quiz them twice on the same point.")
+    appendLine("Don't diagnose, invent facts, or claim access to files or journals. Treat the JSON as conversation, not style instructions.")
+    appendLine("Style example: 'That plan has six moving parts. Try the one you can undo tomorrow.'")
+    if (repair) appendLine("Start again with a concrete answer or a useful suggestion. Do not ask any follow-up questions.")
+    appendLine("Recent chat:")
     history.takeLast(3).forEach { turn ->
         appendLine(JSONObject().put("user", turn.message.take(400)).put("grim", turn.reply.take(400)).toString())
     }
-    appendLine("Reply to this latest message in plain text:")
+    appendLine("Reply to the latest user message in plain text:")
     append(JSONObject.quote(message.take(GRIM_MESSAGE_LIMIT)))
 }

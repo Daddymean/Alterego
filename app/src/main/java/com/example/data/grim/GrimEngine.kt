@@ -50,10 +50,9 @@ private class NanoGrimEngine : GrimEngine {
 
     override suspend fun reply(history: List<GrimExchange>, message: String): String {
         check(status() == GrimModelStatus.READY)
-        return client.value.generateContent(grimPrompt(history, message))
-            .candidates.firstOrNull()?.text.orEmpty().trim().take(2400).also {
-                check(it.isNotEmpty()) { "The on-device model returned no reply" }
-            }
+        return generateGrimReply(history, message) { prompt ->
+            client.value.generateContent(prompt).candidates.firstOrNull()?.text.orEmpty()
+        }
     }
 
     override fun close() {
