@@ -33,7 +33,10 @@ internal suspend fun generateGrimReply(
     val first = clean(generate(grimPrompt(history, message)))
     check(first.isNotEmpty()) { "The on-device model returned no reply" }
     val preserved = withoutRepeated(first)
-    if (preserved == first) return first
+    val expanding = GrimCognitiveLayer.intent(message) == GrimIntent.EXPAND
+    val previous = history.lastOrNull()?.reply.orEmpty()
+    val repeatedAnswer = expanding && previous.isNotBlank() && isRepeated(first, listOf(words(previous)))
+    if (preserved == first && !repeatedAnswer) return first
 
     val second = try {
         clean(generate(grimPrompt(history, message, repair = true)))
@@ -43,7 +46,8 @@ internal suspend fun generateGrimReply(
         ""
     }
     val repaired = questionSpan.replace(second, "").trim()
-    return repaired.ifEmpty { preserved }.also {
-        check(it.isNotEmpty()) { "The on-device model repeated an earlier question" }
+    val novelRepair = repaired.takeUnless { repeatedAnswer && isRepeated(it, listOf(words(previous))) }.orEmpty()
+    return novelRepair.ifEmpty { if (repeatedAnswer) "" else preserved }.also {
+        check(it.isNotEmpty()) { "The on-device model did not produce a fresh reply" }
     }
 }
