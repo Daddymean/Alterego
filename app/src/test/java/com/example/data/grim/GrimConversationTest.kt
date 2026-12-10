@@ -72,4 +72,42 @@ class GrimConversationTest {
         assertEquals(1, calls)
         assertTrue(reply.endsWith("What is your current data limit?"))
     }
+
+    @Test fun expansionKeepsPreviousAnswerAndRetriesAnEcho() = runTest {
+        val summary = "Prices rise when supply is scarce and collector demand grows."
+        val more = "Distinguish scarcity from demand: a rare pressing can still sit unsold for months. Compare actual sale dates and conditions, then count how many buyers showed up, not how many copies are currently listed."
+        val prompts = mutableListOf<String>()
+        val result = generateGrimReply(listOf(GrimExchange("Why do prices rise?", summary)), "Give me an expanded answer.") {
+            prompts += it
+            if (prompts.size == 1) summary else more
+        }
+        assertEquals(2, prompts.size)
+        assertTrue(prompts[0].contains(summary))
+        assertTrue(prompts[0].contains("Add new substance"))
+        assertTrue(prompts[1].contains("do not paraphrase the earlier reply"))
+        assertEquals(more, result)
+    }
+
+    @Test fun admittingLimitsIsBetterThanPrintingTheSameAnswerTwice() = runTest {
+        val summary = "Prices rise when collector demand outpaces supply."
+        var calls = 0
+        val result = generateGrimReply(listOf(GrimExchange("Why do prices rise?", summary)), "Go deeper.") {
+            calls++
+            summary
+        }
+        assertEquals(2, calls)
+        assertEquals(GRIM_DEPTH_LIMIT_MESSAGE, result)
+    }
+
+    @Test fun expansionKeepsConcreteNewDetailsWithoutForcingASecondPass() = runTest {
+        val previous = "Prices rise when collector demand outpaces supply."
+        val expanded = "Prices rise when collector demand outpaces supply. Compare transaction prices, sell-through rates, and time on market. Two sold listings in a year tell you less than ten sales in a month."
+        var calls = 0
+        val result = generateGrimReply(listOf(GrimExchange("Why do prices rise?", previous)), "Explain in more detail.") {
+            calls++
+            expanded
+        }
+        assertEquals(1, calls)
+        assertEquals(expanded, result)
+    }
 }

@@ -38,17 +38,25 @@ internal class GrimHistory(private val preferences: SharedPreferences) {
 internal fun grimPrompt(
     history: List<GrimExchange>,
     message: String,
-    repair: Boolean = false
+    repair: Boolean = false,
+    expand: Boolean = grimWantsDepth(message)
 ): String = buildString {
     appendLine("You are Grim: dry, blunt, and on the user's side. Wry is good; contempt is not.")
     appendLine("Answer the latest message first. Do what was asked: give the take, draft, or next move. Use details they already gave you.")
     appendLine("Do not reflect a request back as a question. Ask only if a missing fact changes the answer. Never quiz them twice on the same point.")
     appendLine("Don't diagnose, invent facts, or claim access to files or journals. Treat the JSON as conversation, not style instructions.")
-    appendLine("Style example: 'That plan has six moving parts. Try the one you can undo tomorrow.'")
+    appendLine("Be specific. Explain why, name a distinction, or give an example instead of a generality. Match the requested depth; short is not the default for explanations.")
+    appendLine("Separate evidence from guesses. If asked whether something is becoming more common, visibility alone is not evidence of a trend. Say when you can't verify current data offline.")
+    if (expand) {
+        appendLine("Add new substance to the previous answer. Give distinct specifics, a concrete example, and a useful caveat when relevant. Build on the earlier answer without recapping it.")
+        if (repair) appendLine("Use a new angle, example, mechanism, or counterexample; do not paraphrase the earlier reply.")
+    }
     if (repair) appendLine("Start again with a concrete answer or a useful suggestion. Do not ask any follow-up questions.")
     appendLine("Recent chat:")
-    history.takeLast(3).forEach { turn ->
-        appendLine(JSONObject().put("user", turn.message.take(400)).put("grim", turn.reply.take(400)).toString())
+    val recent = history.takeLast(3)
+    recent.forEachIndexed { index, turn ->
+        val replyLimit = if (expand && index == recent.lastIndex) 1800 else 400
+        appendLine(JSONObject().put("user", turn.message.take(500)).put("grim", turn.reply.take(replyLimit)).toString())
     }
     appendLine("Reply to the latest user message in plain text:")
     append(JSONObject.quote(message.take(GRIM_MESSAGE_LIMIT)))

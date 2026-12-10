@@ -5,6 +5,8 @@ import androidx.annotation.RequiresApi
 import com.google.mlkit.genai.common.DownloadStatus
 import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.prompt.Generation
+import com.google.mlkit.genai.prompt.TextPart
+import com.google.mlkit.genai.prompt.generateContentRequest
 
 internal enum class GrimModelStatus(val label: String) {
     CHECKING("Checking the on-device model…"),
@@ -50,8 +52,16 @@ private class NanoGrimEngine : GrimEngine {
 
     override suspend fun reply(history: List<GrimExchange>, message: String): String {
         check(status() == GrimModelStatus.READY)
+        val expand = grimWantsDepth(message)
         return generateGrimReply(history, message) { prompt ->
-            client.value.generateContent(prompt).candidates.firstOrNull()?.text.orEmpty()
+            val response = if (expand) {
+                client.value.generateContent(generateContentRequest(TextPart(prompt)) {
+                    maxOutputTokens = 650
+                })
+            } else {
+                client.value.generateContent(prompt)
+            }
+            response.candidates.firstOrNull()?.text.orEmpty()
         }
     }
 
