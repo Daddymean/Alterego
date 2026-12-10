@@ -33,6 +33,16 @@ class MainActivityStartupTest {
     val composeTestRule = createAndroidComposeRule<MainActivity>()
 
     @Test
+    fun grimOpensWithoutFirebaseAndReturnsWithoutOpeningCloud() {
+        composeTestRule.onNodeWithTag("firebase_configuration_missing").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("open_offline_grim").performClick()
+        composeTestRule.onNodeWithTag("offline_grim_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_active_persona_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("offline_grim_exit").performClick()
+        composeTestRule.onNodeWithTag("firebase_configuration_missing").assertIsDisplayed()
+    }
+
+    @Test
     fun offlineDraftSurvivesActivityRecreation() {
         composeTestRule.onNodeWithTag("open_offline_journal").performClick()
         composeTestRule.onNodeWithTag("offline_journal_title").performScrollTo().performTextInput("Synthetic title")
