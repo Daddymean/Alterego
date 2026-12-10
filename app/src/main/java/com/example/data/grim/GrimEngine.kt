@@ -52,9 +52,9 @@ private class NanoGrimEngine : GrimEngine {
 
     override suspend fun reply(history: List<GrimExchange>, message: String): String {
         check(status() == GrimModelStatus.READY)
-        val expand = grimWantsDepth(message)
+        val needsRoom = grimWantsDepth(message) || grimWantsReflection(message)
         return generateGrimReply(history, message) { prompt ->
-            val response = if (expand) {
+            val response = if (needsRoom) {
                 client.value.generateContent(generateContentRequest(TextPart(prompt)) {
                     maxOutputTokens = 650
                 })

@@ -119,4 +119,17 @@ class GrimConversationTest {
         assertTrue(prompt.contains("Never pressure them to disclose more"))
         assertTrue(prompt.contains("bans private cars"))
     }
+
+    @Test fun reflectionIsRequestedAndGroundedInRecentUserChoices() {
+        val prior = GrimExchange("I want fewer obligations even if it means earning less.", "That is a tradeoff.")
+        val history = listOf(prior) + List(4) { GrimExchange("Weigh a different option.", "Here is a comparison.") }
+        val explore = grimPrompt(history, "What if nobody needed a car?")
+        val reflect = grimPrompt(history, "Reflect: What pattern do you notice?")
+        assertFalse(explore.contains("one grounded observation"))
+        assertFalse(explore.contains(prior.message))
+        assertTrue(reflect.contains(prior.message))
+        assertTrue(reflect.contains("one grounded observation"))
+        assertTrue(reflect.contains("plausible alternative"))
+        assertTrue(reflect.contains("not evidence they endorse it"))
+    }
 }
