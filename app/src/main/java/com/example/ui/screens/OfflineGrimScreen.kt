@@ -41,6 +41,8 @@ import com.example.data.grim.GrimHistory
 import com.example.data.grim.GrimModelStatus
 import com.example.data.grim.createGrimEngine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -77,7 +79,14 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
         modelStatus = engine.checkSafely()
     }
 
-    BackHandler { if (!busy) onExit() }
+    var modelJob by remember { mutableStateOf<Job?>(null) }
+    var replyJob by remember { mutableStateOf<Job?>(null) }
+    val exit = {
+        modelJob?.cancel()
+        replyJob?.cancel()
+        onExit()
+    }
+    BackHandler { exit() }
 
     if (clearDialog) {
         AlertDialog(
@@ -113,7 +122,7 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = onExit, enabled = !busy, modifier = Modifier.testTag("offline_grim_exit")) { Text("Back") }
+            TextButton(onClick = exit, modifier = Modifier.testTag("offline_grim_exit")) { Text("Back") }
             if (exchanges.isNotEmpty()) TextButton(onClick = { clearDialog = true }, enabled = !busy) { Text("Clear chat") }
         }
         Text("Chat with Grim", style = MaterialTheme.typography.headlineMedium)
@@ -124,22 +133,30 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
             TextButton(enabled = !busy, onClick = {
                 busy = true
                 message = ""
-                scope.launch {
+                modelJob = scope.launch {
                     try {
                         if (download) {
                             modelStatus = GrimModelStatus.DOWNLOADING
                             engine.download()
                         }
+                        modelStatus = engine.checkSafely()
                     } catch (e: CancellationException) {
+                        modelStatus = GrimModelStatus.DOWNLOADING
                         throw e
                     } catch (_: Exception) {
+                        modelStatus = GrimModelStatus.UNAVAILABLE
                         message = "Model download did not finish. Try again while online."
                     } finally {
                         busy = false
                     }
-                    modelStatus = engine.checkSafely()
                 }
             }) { Text(if (download) "Download model" else "Check again") }
+        }
+        if (busy && modelJob?.isActive == true) {
+            TextButton(onClick = { modelJob?.cancel() }) { Text("Stop waiting for model") }
+        }
+        if (busy && replyJob?.isActive == true) {
+            TextButton(onClick = { replyJob?.cancel(); message = "Reply cancelled. Your draft is still here." }) { Text("Cancel reply") }
         }
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -168,10 +185,11 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
                 val prompt = draft.trim()
                 busy = true
                 message = "Grim is thinking…"
-                scope.launch {
+                replyJob = scope.launch {
                     try {
                         val reply = withTimeoutOrNull(60_000) { engine.reply(exchanges, prompt) }
                             ?: error("Model timed out")
+                        ensureActive()
                         val updated = (exchanges + GrimExchange(prompt, reply)).takeLast(GRIM_HISTORY_LIMIT)
                         history.save(updated)
                         exchanges = updated
