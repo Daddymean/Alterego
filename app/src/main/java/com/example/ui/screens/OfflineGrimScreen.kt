@@ -117,7 +117,7 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
             if (exchanges.isNotEmpty()) TextButton(onClick = { clearDialog = true }, enabled = !busy) { Text("Clear chat") }
         }
         Text("Chat with Grim", style = MaterialTheme.typography.headlineMedium)
-        Text("On-device text chat. No sign-in, cloud fallback, or journal access.")
+        Text("On-device text chat. Chat history is saved on this device. No sign-in, cloud fallback, or journal access.")
         Text(modelStatus.label)
         if (modelStatus != GrimModelStatus.READY && modelStatus != GrimModelStatus.CHECKING) {
             val download = modelStatus == GrimModelStatus.DOWNLOADABLE

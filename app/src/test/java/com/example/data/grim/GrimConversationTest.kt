@@ -110,4 +110,13 @@ class GrimConversationTest {
         assertEquals(1, calls)
         assertEquals(expanded, result)
     }
+
+    @Test fun thoughtExperimentsAreNotReadAsConfessions() {
+        val prompt = grimPrompt(emptyList(), "Play devil's advocate about a town that bans private cars.")
+        assertTrue(prompt.contains("exploration, not as confessions"))
+        assertTrue(prompt.contains("Steelman an opposing view"))
+        assertTrue(prompt.contains("tentative interpretations they can reject"))
+        assertTrue(prompt.contains("Never pressure them to disclose more"))
+        assertTrue(prompt.contains("bans private cars"))
+    }
 }
