@@ -43,7 +43,7 @@ internal suspend fun generateGrimReply(
     message: String,
     generate: suspend (String) -> String
 ): String {
-    val expand = grimWantsDepth(message)
+    val expand = GrimCognitiveLayer.intent(message) == GrimIntent.EXPAND
     val prior = history.takeLast(6).flatMap { turn ->
         questionSpan.findAll(turn.reply).map { words(it.value) }.toList()
     }

@@ -52,7 +52,7 @@ private class NanoGrimEngine : GrimEngine {
 
     override suspend fun reply(history: List<GrimExchange>, message: String): String {
         check(status() == GrimModelStatus.READY)
-        val needsRoom = grimWantsDepth(message) || grimWantsReflection(message)
+        val needsRoom = GrimCognitiveLayer.intent(message) in setOf(GrimIntent.EXPAND, GrimIntent.REFLECT)
         return generateGrimReply(history, message) { prompt ->
             val response = if (needsRoom) {
                 client.value.generateContent(generateContentRequest(TextPart(prompt)) {

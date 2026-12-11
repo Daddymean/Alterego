@@ -132,4 +132,19 @@ class GrimConversationTest {
         assertTrue(reflect.contains("plausible alternative"))
         assertTrue(reflect.contains("not evidence they endorse it"))
     }
+    @Test fun expansionRetriesRecycledAnswer() = runTest {
+        val prior = "People may enjoy novelty and a sense of discovery."
+        var calls = 0
+        val reply = generateGrimReply(listOf(GrimExchange("Why?", prior)), "Expand on that") {
+            calls++
+            if (calls == 1) prior else "Novelty can motivate exploration, while familiarity can provide comfort."
+        }
+        assertEquals(2, calls)
+        assertTrue(reply.contains("familiarity"))
+    }
+
+    @Test fun hypotheticalExplorationDoesNotImplyEndorsement() {
+        assertEquals(GrimIntent.EXPLORE, GrimCognitiveLayer.intent("What if society changed?"))
+        assertTrue(grimPrompt(emptyList(), "What if society changed?").contains("Do not infer beliefs"))
+    }
 }
