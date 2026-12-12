@@ -73,6 +73,65 @@ class GrimConversationTest {
         assertTrue(reply.endsWith("What is your current data limit?"))
     }
 
+    @Test fun expansionKeepsPreviousAnswerAndRetriesAnEcho() = runTest {
+        val summary = "Prices rise when supply is scarce and collector demand grows."
+        val more = "Distinguish scarcity from demand: a rare pressing can still sit unsold for months. Compare actual sale dates and conditions, then count how many buyers showed up, not how many copies are currently listed."
+        val prompts = mutableListOf<String>()
+        val result = generateGrimReply(listOf(GrimExchange("Why do prices rise?", summary)), "Give me an expanded answer.") {
+            prompts += it
+            if (prompts.size == 1) summary else more
+        }
+        assertEquals(2, prompts.size)
+        assertTrue(prompts[0].contains(summary))
+        assertTrue(prompts[0].contains("Add new substance"))
+        assertTrue(prompts[1].contains("do not paraphrase the earlier reply"))
+        assertEquals(more, result)
+    }
+
+    @Test fun admittingLimitsIsBetterThanPrintingTheSameAnswerTwice() = runTest {
+        val summary = "Prices rise when collector demand outpaces supply."
+        var calls = 0
+        val result = generateGrimReply(listOf(GrimExchange("Why do prices rise?", summary)), "Go deeper.") {
+            calls++
+            summary
+        }
+        assertEquals(2, calls)
+        assertEquals(GRIM_DEPTH_LIMIT_MESSAGE, result)
+    }
+
+    @Test fun expansionKeepsConcreteNewDetailsWithoutForcingASecondPass() = runTest {
+        val previous = "Prices rise when collector demand outpaces supply."
+        val expanded = "Prices rise when collector demand outpaces supply. Compare transaction prices, sell-through rates, and time on market. Two sold listings in a year tell you less than ten sales in a month."
+        var calls = 0
+        val result = generateGrimReply(listOf(GrimExchange("Why do prices rise?", previous)), "Explain in more detail.") {
+            calls++
+            expanded
+        }
+        assertEquals(1, calls)
+        assertEquals(expanded, result)
+    }
+
+    @Test fun thoughtExperimentsAreNotReadAsConfessions() {
+        val prompt = grimPrompt(emptyList(), "Play devil's advocate about a town that bans private cars.")
+        assertTrue(prompt.contains("exploration, not as confessions"))
+        assertTrue(prompt.contains("Steelman an opposing view"))
+        assertTrue(prompt.contains("tentative interpretations they can reject"))
+        assertTrue(prompt.contains("Never pressure them to disclose more"))
+        assertTrue(prompt.contains("bans private cars"))
+    }
+
+    @Test fun reflectionIsRequestedAndGroundedInRecentUserChoices() {
+        val prior = GrimExchange("I want fewer obligations even if it means earning less.", "That is a tradeoff.")
+        val history = listOf(prior) + List(4) { GrimExchange("Weigh a different option.", "Here is a comparison.") }
+        val explore = grimPrompt(history, "What if nobody needed a car?")
+        val reflect = grimPrompt(history, "Reflect: What pattern do you notice?")
+        assertFalse(explore.contains("one grounded observation"))
+        assertFalse(explore.contains(prior.message))
+        assertTrue(reflect.contains(prior.message))
+        assertTrue(reflect.contains("one grounded observation"))
+        assertTrue(reflect.contains("plausible alternative"))
+        assertTrue(reflect.contains("not evidence they endorse it"))
+    }
     @Test fun expansionRetriesRecycledAnswer() = runTest {
         val prior = "People may enjoy novelty and a sense of discovery."
         var calls = 0
@@ -87,5 +146,68 @@ class GrimConversationTest {
     @Test fun hypotheticalExplorationDoesNotImplyEndorsement() {
         assertEquals(GrimIntent.EXPLORE, GrimCognitiveLayer.intent("What if society changed?"))
         assertTrue(grimPrompt(emptyList(), "What if society changed?").contains("Do not infer beliefs"))
+    }
+
+    @Test fun depthAndReflectionComposeWithoutLosingContext() {
+        val history = listOf(GrimExchange("My earlier choice", "A prior reply")) +
+            List(4) { GrimExchange("Another choice", "A comparison") }
+        val message = "Reflect on my thinking in more detail."
+        val plan = GrimTurnPlanner.plan(message, true)
+        assertEquals(GrimIntent.REFLECT, plan.intent)
+        assertTrue(plan.expanded)
+        assertFalse(plan.followUp)
+        assertEquals(650, plan.maxOutputTokens)
+        val prompt = GrimCognitiveLayer.prompt(history, message, plan = plan)
+        assertTrue(prompt.contains("My earlier choice"))
+        assertTrue(prompt.contains("one grounded observation"))
+        assertTrue(prompt.contains("detailed, self-contained answer"))
+    }
+
+    @Test fun depthOnNewTopicDoesNotApplyPreviousAnswerConstraint() = runTest {
+        val earlier = "The buyer pays before the seller ships."
+        val message = "Explain shipping insurance in detail."
+        val history = listOf(GrimExchange("Payment timing?", earlier))
+        val plan = GrimTurnPlanner.plan(message, true)
+        assertTrue(plan.expanded)
+        assertFalse(plan.followUp)
+        assertFalse(GrimCognitiveLayer.prompt(history, message, plan = plan).contains("Add new substance"))
+        var calls = 0
+        val reply = generateGrimReply(history, message) { calls++; earlier }
+        assertEquals(1, calls)
+        assertEquals(earlier, reply)
+    }
+
+    @Test fun orderAndNegationChangesAreNotEchoes() = runTest {
+        val earlier = "The buyer pays before the seller ships."
+        val history = listOf(GrimExchange("Payment timing?", earlier))
+        for (changed in listOf("The seller ships before the buyer pays.", "The buyer does not pay before the seller ships.")) {
+            var calls = 0
+            val result = generateGrimReply(history, "Go deeper.") { calls++; changed }
+            assertEquals(1, calls)
+            assertEquals(changed, result)
+        }
+        assertTrue(GrimResponsePolicy.echoes("  THE buyer pays before the seller ships. ", listOf(earlier)))
+    }
+
+    @Test fun expandedExplorationKeepsItsIntent() {
+        val plan = GrimTurnPlanner.plan("Imagine a car-free city in detail.", false)
+        assertEquals(GrimIntent.EXPLORE, plan.intent)
+        assertTrue(plan.expanded)
+        assertFalse(plan.followUp)
+    }
+
+    @Test fun retryCancellationIsNotConvertedIntoLimitMessage() = runTest {
+        val prior = "A previous answer."
+        var calls = 0
+        var cancelled = false
+        try {
+            generateGrimReply(listOf(GrimExchange("Why?", prior)), "Go deeper.") {
+                if (++calls == 1) prior else throw kotlinx.coroutines.CancellationException("test")
+            }
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled)
+        assertEquals(2, calls)
     }
 }

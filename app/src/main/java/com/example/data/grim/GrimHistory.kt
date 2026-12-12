@@ -35,8 +35,5 @@ internal class GrimHistory(private val preferences: SharedPreferences) {
     }
 }
 
-internal fun grimPrompt(
-    history: List<GrimExchange>,
-    message: String,
-    repair: Boolean = false
-): String = GrimCognitiveLayer.prompt(history, message, repair)
+internal fun grimPrompt(history: List<GrimExchange>, message: String, repair: Boolean = false): String =
+    GrimCognitiveLayer.prompt(history, message, repair)
