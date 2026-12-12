@@ -51,12 +51,13 @@ internal suspend fun generateGrimReply(
         val compact: (() -> String)? = if (history.size > keep) {
             { GrimCognitiveLayer.compose(contextFor(history.takeLast(keep)), plan, repair) }
         } else null
-        return generate(GrimRequest(
+        val raw = generate(GrimRequest(
             GrimCognitiveLayer.compose(context, plan, repair),
             if (repair) GrimStep.REPAIR else GrimStep.GENERATE,
             plan.maxOutputTokens ?: 384,
             compact
-        )).trim().take(plan.maxReplyChars)
+        )).trim()
+        return GrimReplyCleanup.removeDuplicateClauses(raw).take(plan.maxReplyChars)
     }
 
     val first = request(false)
