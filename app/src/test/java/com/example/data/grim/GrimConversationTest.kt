@@ -306,6 +306,44 @@ class GrimConversationTest {
         assertEquals(1, calls)
     }
 
+    @Test fun followUpCannotRecycleAnswerByDroppingItsQuestion() = runTest {
+        val earlier = "Compare actual sales. What is your budget?"
+        val history = listOf(GrimExchange("How should I buy?", earlier))
+        for (candidate in listOf(earlier, "Compare actual sales.")) {
+            var calls = 0
+            val reply = generateGrimReply(history, "Go deeper.") {
+                calls++
+                candidate
+            }
+            assertEquals(2, calls)
+            assertEquals(GRIM_DEPTH_LIMIT_MESSAGE, reply)
+        }
+    }
+
+    @Test fun followUpRepairKeepsNewSubstanceAfterRepeatedQuestionIsRemoved() = runTest {
+        val earlier = "Compare actual sales. What is your budget?"
+        var calls = 0
+        val reply = generateGrimReply(listOf(GrimExchange("How should I buy?", earlier)), "Go deeper.") {
+            calls++
+            if (calls == 1) earlier else "Compare net proceeds after fees. What is your budget?"
+        }
+        assertEquals(2, calls)
+        assertEquals("Compare net proceeds after fees.", reply)
+    }
+
+    @Test fun followUpPreservesChangedMeaningWithReusedVocabulary() = runTest {
+        var calls = 0
+        val reply = generateGrimReply(
+            listOf(GrimExchange("Should I buy?", "Buy the item. What is your budget?")),
+            "Go deeper."
+        ) {
+            calls++
+            "Do not buy the item."
+        }
+        assertEquals(1, calls)
+        assertEquals("Do not buy the item.", reply)
+    }
+
     @Test fun shortRequestAvoidsTokenizerAndCompaction() = runTest {
         val policy = GrimBudget(GrimCapabilities(4096)) { error("unexpected token count") }
         val request = GrimRequest("Short question", GrimStep.GENERATE, 384) { error("unexpected compaction") }
