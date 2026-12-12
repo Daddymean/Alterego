@@ -18,10 +18,11 @@ internal enum class GrimModelStatus(val label: String) {
 
 // Exact commands never enter model context or persisted chat.
 internal enum class GrimCommand(val command: String) {
-    HELP("/help"), PRIVACY("/privacy"), COUNT("/count");
+    HELP("/help"), PRIVACY("/privacy"), COUNT("/count"), STATS("/stats");
 
     fun result(savedTurns: Int): String = when (this) {
-        HELP -> "/remember topic = fact • /memory • /correct topic = fact • /forget topic • /review revises the last answer in two passes • /privacy • /count"
+        STATS -> GrimPerformance.session.report()
+        HELP -> "/remember topic = fact • /memory • /correct topic = fact • /forget topic • /review revises the last answer • /stats shows cost • /privacy • /count"
         PRIVACY -> "Recent chat and matching saved topics are used. Memory is local, unencrypted and separate from chat. No journal access or cloud fallback. Up to $GRIM_HISTORY_LIMIT exchanges stay on this device."
         COUNT -> "$savedTurns of $GRIM_HISTORY_LIMIT exchanges saved on this device."
     }
@@ -73,7 +74,9 @@ private class NanoGrimEngine : GrimEngine {
         if (message == "/review") return reviewGrimAnswer(history, memory) { prompt ->
             client.value.generateContent(prompt).candidates.firstOrNull()?.text.orEmpty()
         }
-        val plan = GrimTurnPlanner.plan(message, history.isNotEmpty())
+        val plan = GrimPerformance.session.measure(GrimStep.PLAN) {
+            GrimTurnPlanner.plan(message, history.isNotEmpty())
+        }
         val outputBudget = plan.maxOutputTokens
         return generateGrimReply(history, message, plan, memory) { prompt ->
             val response = if (outputBudget != null) {

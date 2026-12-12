@@ -40,6 +40,8 @@ import com.example.data.grim.GRIM_MESSAGE_LIMIT
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
+import com.example.data.grim.GrimPerformance
+import com.example.data.grim.GrimStep
 import com.example.data.grim.GrimMemory
 import com.example.data.grim.GrimCommand
 import com.example.data.grim.GrimEngine
@@ -279,18 +281,25 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
                 replyJob = scope.launch {
                     try {
                         val reply = withTimeoutOrNull(if (review) 120_000L else 60_000L) {
-                            engine.reply(exchanges, prompt, memory.relevant(subject))
+                            val notes = GrimPerformance.session.measure(GrimStep.MEMORY) { memory.relevant(subject) }
+                            engine.reply(exchanges, prompt, notes)
                         }
                             ?: error("Model timed out")
                         ensureActive()
                         val updated = (exchanges + GrimExchange(prompt, reply)).takeLast(GRIM_HISTORY_LIMIT)
+                        if (review && reply == exchanges.last().reply) {
+                            draft = ""
+                            discarding = false
+                            message = "Review found no change. " + GrimPerformance.session.report()
+                            return@launch
+                        }
                         committing = true
                         message = "Saving reply…"
-                        history.save(updated)
+                        GrimPerformance.session.measure(GrimStep.SAVE) { history.save(updated) }
                         exchanges = updated
                         discarding = false
                         draft = ""
-                        message = ""
+                        message = if (review) "Most elapsed time: ${GrimPerformance.session.slowest()}. Use /stats for details." else ""
                         scope.launch { list.scrollToItem(0) }
                     } catch (e: CancellationException) {
                         throw e

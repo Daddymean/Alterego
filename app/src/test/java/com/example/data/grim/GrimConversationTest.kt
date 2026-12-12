@@ -267,4 +267,42 @@ class GrimConversationTest {
         assertTrue(calls.last().contains("Missing example"))
         assertEquals("Improved revision", result)
     }
+
+    @Test fun boundedMeasurementsAgeOutAndContainOnlyStageTotals() {
+        val stats = GrimPerformance()
+        stats.record(GrimStep.SAVE, 500_000_000, 20)
+        stats.record(GrimStep.PLAN, 1_000_000, 1)
+        assertEquals(GrimStep.SAVE, stats.slowest())
+        repeat(96) { stats.record(GrimStep.PLAN, 2_000_000, 1) }
+        assertEquals(GrimStep.PLAN, stats.slowest())
+        assertFalse(stats.report().contains("SAVE"))
+        assertTrue(stats.report().contains("192 elapsed"))
+    }
+
+    @Test fun expensiveReviewSkipsUnnecessaryRevision() = runTest {
+        val stats = GrimPerformance()
+        stats.record(GrimStep.REVISE, 100_000_000, 0)
+        var calls = 0
+        val result = reviewGrimAnswer(listOf(GrimExchange("Question", "Sound answer")), "", stats) {
+            calls++
+            assertTrue(it.contains("KEEP"))
+            "KEEP"
+        }
+        assertEquals(1, calls)
+        assertEquals("Sound answer", result)
+    }
+
+    @Test fun expensiveInferenceKeepsCompleteAnswerWithoutRegenerating() = runTest {
+        val stats = GrimPerformance()
+        stats.record(GrimStep.GENERATE, 500_000_000, 0)
+        val answer = "Compare completed sales for the same edition and condition. Deduct shipping and marketplace fees before deciding how much to bid."
+        val question = "What is stopping you?"
+        var calls = 0
+        val result = generateGrimReply(listOf(GrimExchange("Earlier", question)), "How should I bid?", performance = stats) {
+            calls++
+            "$answer $question"
+        }
+        assertEquals(answer, result)
+        assertEquals(1, calls)
+    }
 }
