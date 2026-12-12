@@ -16,6 +16,25 @@ internal enum class GrimModelStatus(val label: String) {
     UNAVAILABLE("Gemini Nano is not available yet. Check Android and AICore updates, then try again.")
 }
 
+// Exact commands never enter model context or persisted chat.
+internal enum class GrimCommand(val command: String) {
+    HELP("/help"), PRIVACY("/privacy"), COUNT("/count");
+
+    fun result(savedTurns: Int): String = when (this) {
+        HELP -> "/privacy shows what stays on this device. /count shows saved exchanges. Commands are never saved."
+        PRIVACY -> "Only recent chat is used. No journal access or cloud fallback. Up to $GRIM_HISTORY_LIMIT exchanges stay on this device."
+        COUNT -> "$savedTurns of $GRIM_HISTORY_LIMIT exchanges saved on this device."
+    }
+
+    companion object {
+        fun parse(input: String): GrimCommand? {
+            val value = input.trim()
+            if (!value.startsWith('/')) return null
+            return entries.firstOrNull { it.command.equals(value, ignoreCase = true) }
+        }
+    }
+}
+
 internal interface GrimEngine : AutoCloseable {
     suspend fun status(): GrimModelStatus
     suspend fun download()
@@ -51,7 +70,6 @@ private class NanoGrimEngine : GrimEngine {
     }
 
     override suspend fun reply(history: List<GrimExchange>, message: String): String {
-        check(status() == GrimModelStatus.READY)
         val plan = GrimTurnPlanner.plan(message, history.isNotEmpty())
         val outputBudget = plan.maxOutputTokens
         return generateGrimReply(history, message, plan) { prompt ->

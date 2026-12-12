@@ -8,10 +8,19 @@ internal class OfflineJournalStore private constructor(private val database: App
     private val dao = database.journalDao()
     val entries = dao.getAllEntries()
 
+    suspend fun delete(id: Int) = dao.deleteEntry(id)
+
+    private fun normalizedTitle(title: String) = title.trim().ifBlank { "Reflection" }
+
+    suspend fun update(id: Int, title: String, body: String) {
+        require(body.isNotBlank()) { "Write a reflection first." }
+        check(dao.updateReflectionText(id, normalizedTitle(title), body.trim()) == 1)
+    }
+
     suspend fun save(title: String, body: String): Long {
         require(body.isNotBlank()) { "Write a reflection first." }
         return dao.insertEntry(JournalEntry(
-            title = title.trim().ifBlank { "Reflection" },
+            title = normalizedTitle(title),
             content = body.trim(),
             prompt = "Offline reflection",
             decisionTags = "",

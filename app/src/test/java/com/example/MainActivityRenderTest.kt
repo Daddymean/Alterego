@@ -43,6 +43,18 @@ class MainActivityStartupTest {
     }
 
     @Test
+    fun journalExitProtectsTheDraft() {
+        composeTestRule.onNodeWithTag("open_offline_journal").performClick()
+        composeTestRule.onNodeWithTag("offline_journal_body").performScrollTo().performTextInput("Unsaved")
+        composeTestRule.onNodeWithTag("offline_journal_exit").performScrollTo().performClick()
+        composeTestRule.onNodeWithText("Keep writing").performClick()
+        composeTestRule.onNodeWithTag("offline_journal_body").performScrollTo().assertTextContains("Unsaved")
+        composeTestRule.onNodeWithTag("offline_journal_exit").performScrollTo().performClick()
+        composeTestRule.onNodeWithText("Discard and leave").performClick()
+        composeTestRule.onNodeWithTag("open_offline_journal").assertIsDisplayed()
+    }
+
+    @Test
     fun offlineDraftSurvivesActivityRecreation() {
         composeTestRule.onNodeWithTag("open_offline_journal").performClick()
         composeTestRule.onNodeWithTag("offline_journal_title").performScrollTo().performTextInput("Synthetic title")

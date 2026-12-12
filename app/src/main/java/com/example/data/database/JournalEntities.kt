@@ -289,6 +289,9 @@ interface JournalDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertEntry(entry: JournalEntry): Long
 
+    @Query("UPDATE journal_entries SET title = :title, content = :body WHERE id = :id")
+    suspend fun updateReflectionText(id: Int, title: String, body: String): Int
+
     @Query("DELETE FROM journal_entries WHERE id = :id")
     suspend fun deleteEntry(id: Int)
 

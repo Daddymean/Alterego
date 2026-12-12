@@ -37,12 +37,14 @@ internal object GrimTurnPlanner {
             exploration.containsMatchIn(message) -> GrimIntent.EXPLORE
             else -> GrimIntent.DIRECT
         }
-        return GrimTurnPlan(intent, depth.containsMatchIn(message), hasHistory && continuation.matches(message))
+        val expanded = depth.containsMatchIn(message)
+        return GrimTurnPlan(intent, expanded, hasHistory && expanded && continuation.matches(message))
     }
 }
 
 internal object GrimContextPolicy {
     fun select(history: List<GrimExchange>, plan: GrimTurnPlan): List<GrimExchange> {
+        if (history.isEmpty()) return emptyList()
         val reflect = plan.intent == GrimIntent.REFLECT
         val recent = history.takeLast(if (reflect) 6 else 3)
         return recent.mapIndexed { index, turn ->

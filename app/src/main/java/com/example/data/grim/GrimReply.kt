@@ -40,31 +40,41 @@ internal suspend fun generateGrimReply(
     plan: GrimTurnPlan = GrimTurnPlanner.plan(message, history.isNotEmpty()),
     generate: suspend (String) -> String
 ): String {
-    val prior = history.takeLast(6).flatMap { turn ->
-        questionSpan.findAll(turn.reply).map { words(it.value) }.toList()
+    val context = GrimCognitiveLayer.context(history, message, plan)
+    suspend fun request(repair: Boolean) =
+        generate(GrimCognitiveLayer.compose(context, plan, repair)).trim().take(plan.maxReplyChars)
+
+    val first = request(false)
+    check(first.isNotEmpty()) { "The on-device model returned no reply" }
+    if (history.isEmpty() || (!plan.followUp && '?' !in first)) return first
+
+    // A repair can introduce a question even when the first answer had none.
+    val prior by lazy(LazyThreadSafetyMode.NONE) {
+        history.takeLast(6).filter { '?' in it.reply }.flatMap { turn ->
+            questionSpan.findAll(turn.reply).map { words(it.value) }.toList()
+        }
+    }
+    fun withoutRepeated(response: String): String {
+        if ('?' !in response || prior.isEmpty()) return response
+        return questionSpan.replace(response) { if (isRepeated(it.value, prior)) "" else it.value }.trim()
     }
     val priorAnswers = if (plan.followUp) history.takeLast(3).mapNotNull { turn ->
-        if (turn.reply == GRIM_DEPTH_LIMIT_MESSAGE) null else turn.reply
+        turn.reply.takeUnless { it == GRIM_DEPTH_LIMIT_MESSAGE }
     } else emptyList()
-    fun clean(response: String): String = response.trim().take(plan.maxReplyChars)
-    fun withoutRepeated(response: String): String =
-        questionSpan.replace(response) { if (isRepeated(it.value, prior)) "" else it.value }.trim()
-
-    val first = clean(generate(GrimCognitiveLayer.prompt(history, message, plan = plan)))
-    check(first.isNotEmpty()) { "The on-device model returned no reply" }
+    fun isEcho(text: String) = priorAnswers.isNotEmpty() && GrimResponsePolicy.echoes(text, priorAnswers)
     val preserved = withoutRepeated(first)
-    val echo = GrimResponsePolicy.echoes(preserved, priorAnswers)
+    val echo = isEcho(preserved)
     if (!echo && preserved == first) return first
 
     val second = try {
-        clean(generate(GrimCognitiveLayer.prompt(history, message, repair = true, plan = plan)))
+        request(true)
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
         ""
     }
     val repaired = if (echo) withoutRepeated(second) else questionSpan.replace(second, "").trim()
-    if (repaired.isNotEmpty() && !GrimResponsePolicy.echoes(repaired, priorAnswers)) return repaired
+    if (repaired.isNotEmpty() && !isEcho(repaired)) return repaired
     if (echo) return GRIM_DEPTH_LIMIT_MESSAGE
     return preserved.also {
         check(it.isNotEmpty()) { "The on-device model repeated an earlier question" }

@@ -37,7 +37,14 @@ class OfflineJournalStoreTest {
                 assertEquals("Local-only content", reopened.entries.first().single().content)
                 assertEquals("Private account content", account.journalDao().getAllEntries().first().single().content)
                 assertTrue(runCatching { reopened.save("", " ") }.isFailure)
-                assertEquals(1, reopened.entries.first().size)
+                val original = reopened.entries.first().single()
+                assertTrue(runCatching { reopened.update(original.id, "", " ") }.isFailure)
+                reopened.update(original.id, " ", " Revised ")
+                assertEquals(original.copy(title = "Reflection", content = "Revised"), reopened.entries.first().single())
+                reopened.delete(original.id)
+                assertTrue(reopened.entries.first().isEmpty())
+                assertTrue(runCatching { reopened.update(original.id, "Gone", "No resurrection") }.isFailure)
+                assertEquals("Account entry", account.journalDao().getAllEntries().first().single().title)
             } finally {
                 reopened.close()
             }

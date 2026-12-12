@@ -210,4 +210,34 @@ class GrimConversationTest {
         assertTrue(cancelled)
         assertEquals(2, calls)
     }
+
+    @Test fun directTurnSkipsSpecializedInstructionsAndUsesOneGeneration() = runTest {
+        var calls = 0
+        val answer = generateGrimReply(emptyList(), "Write a thank you note.") {
+            calls++
+            assertFalse(it.contains("Recent chat:"))
+            assertFalse(it.contains("Steelman"))
+            assertFalse(it.contains("one grounded observation"))
+            assertFalse(it.contains("Add new substance"))
+            "Thank you for helping."
+        }
+        assertEquals(1, calls)
+        assertEquals("Thank you for helping.", answer)
+    }
+
+    @Test fun localCommandsAreExactAndCaseInsensitive() {
+        assertEquals(GrimCommand.COUNT, GrimCommand.parse(" /COUNT "))
+        assertTrue(GrimCommand.COUNT.result(3).startsWith("3 of "))
+        assertTrue(GrimCommand.parse("/help with this") == null)
+        assertTrue(GrimCommand.parse("what is /privacy") == null)
+    }
+
+    @Test fun corruptHistoryIsPreservedUntilExplicitlyCleared() = runTest {
+        prefs.edit().putString("exchanges", "broken").commit()
+        val store = GrimHistory(prefs)
+        assertTrue(runCatching { store.load() }.isFailure)
+        assertEquals("broken", prefs.getString("exchanges", null))
+        store.save(emptyList())
+        assertTrue(store.load().isEmpty())
+    }
 }
