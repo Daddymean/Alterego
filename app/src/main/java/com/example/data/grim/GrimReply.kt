@@ -3,7 +3,9 @@ package com.example.data.grim
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 
-private val questionSpan = Regex("""[^.!?\r\n]+[?]+""")
+// A leftmost question can only start at the beginning or after a delimiter.
+// Otherwise a long statement without a final '?' is retried at every suffix.
+internal val grimQuestionSpan = Regex("""(?:\A|(?<=[.!?\r\n]))[^.!?\r\n]++[?]+""")
 private val word = Regex("""[\p{L}\p{N}]+""")
 
 private fun words(text: String): Set<String> =
@@ -66,12 +68,12 @@ internal suspend fun generateGrimReply(
     // A repair can introduce a question even when the first answer had none.
     val prior by lazy(LazyThreadSafetyMode.NONE) {
         history.takeLast(6).filter { '?' in it.reply }.flatMap { turn ->
-            questionSpan.findAll(turn.reply).map { words(it.value) }.toList()
+            grimQuestionSpan.findAll(turn.reply).map { words(it.value) }.toList()
         }
     }
     fun withoutRepeated(response: String): String {
         if ('?' !in response || prior.isEmpty()) return response
-        return questionSpan.replace(response) { if (isRepeated(it.value, prior)) "" else it.value }.trim()
+        return grimQuestionSpan.replace(response) { if (isRepeated(it.value, prior)) "" else it.value }.trim()
     }
     val priorAnswers = if (plan.followUp) history.takeLast(3).mapNotNull { turn ->
         turn.reply.takeUnless { it == GRIM_DEPTH_LIMIT_MESSAGE }
@@ -95,7 +97,7 @@ internal suspend fun generateGrimReply(
     } catch (_: Exception) {
         ""
     }
-    val repaired = if (echo) withoutRepeated(second) else questionSpan.replace(second, "").trim()
+    val repaired = if (echo) withoutRepeated(second) else grimQuestionSpan.replace(second, "").trim()
     if (repaired.isNotEmpty() && !isEcho(repaired)) return repaired
     if (echo) return GRIM_DEPTH_LIMIT_MESSAGE
     return preserved.also {
