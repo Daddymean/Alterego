@@ -147,4 +147,67 @@ class GrimConversationTest {
         assertEquals(GrimIntent.EXPLORE, GrimCognitiveLayer.intent("What if society changed?"))
         assertTrue(grimPrompt(emptyList(), "What if society changed?").contains("Do not infer beliefs"))
     }
+
+    @Test fun depthAndReflectionComposeWithoutLosingContext() {
+        val history = listOf(GrimExchange("My earlier choice", "A prior reply")) +
+            List(4) { GrimExchange("Another choice", "A comparison") }
+        val message = "Reflect on my thinking in more detail."
+        val plan = GrimTurnPlanner.plan(message, true)
+        assertEquals(GrimIntent.REFLECT, plan.intent)
+        assertTrue(plan.expanded)
+        assertFalse(plan.followUp)
+        assertEquals(650, plan.maxOutputTokens)
+        val prompt = GrimCognitiveLayer.prompt(history, message, plan = plan)
+        assertTrue(prompt.contains("My earlier choice"))
+        assertTrue(prompt.contains("one grounded observation"))
+        assertTrue(prompt.contains("detailed, self-contained answer"))
+    }
+
+    @Test fun depthOnNewTopicDoesNotApplyPreviousAnswerConstraint() = runTest {
+        val earlier = "The buyer pays before the seller ships."
+        val message = "Explain shipping insurance in detail."
+        val history = listOf(GrimExchange("Payment timing?", earlier))
+        val plan = GrimTurnPlanner.plan(message, true)
+        assertTrue(plan.expanded)
+        assertFalse(plan.followUp)
+        assertFalse(GrimCognitiveLayer.prompt(history, message, plan = plan).contains("Add new substance"))
+        var calls = 0
+        val reply = generateGrimReply(history, message) { calls++; earlier }
+        assertEquals(1, calls)
+        assertEquals(earlier, reply)
+    }
+
+    @Test fun orderAndNegationChangesAreNotEchoes() = runTest {
+        val earlier = "The buyer pays before the seller ships."
+        val history = listOf(GrimExchange("Payment timing?", earlier))
+        for (changed in listOf("The seller ships before the buyer pays.", "The buyer does not pay before the seller ships.")) {
+            var calls = 0
+            val result = generateGrimReply(history, "Go deeper.") { calls++; changed }
+            assertEquals(1, calls)
+            assertEquals(changed, result)
+        }
+        assertTrue(GrimResponsePolicy.echoes("  THE buyer pays before the seller ships. ", listOf(earlier)))
+    }
+
+    @Test fun expandedExplorationKeepsItsIntent() {
+        val plan = GrimTurnPlanner.plan("Imagine a car-free city in detail.", false)
+        assertEquals(GrimIntent.EXPLORE, plan.intent)
+        assertTrue(plan.expanded)
+        assertFalse(plan.followUp)
+    }
+
+    @Test fun retryCancellationIsNotConvertedIntoLimitMessage() = runTest {
+        val prior = "A previous answer."
+        var calls = 0
+        var cancelled = false
+        try {
+            generateGrimReply(listOf(GrimExchange("Why?", prior)), "Go deeper.") {
+                if (++calls == 1) prior else throw kotlinx.coroutines.CancellationException("test")
+            }
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled)
+        assertEquals(2, calls)
+    }
 }

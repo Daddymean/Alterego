@@ -52,11 +52,12 @@ private class NanoGrimEngine : GrimEngine {
 
     override suspend fun reply(history: List<GrimExchange>, message: String): String {
         check(status() == GrimModelStatus.READY)
-        val needsRoom = GrimCognitiveLayer.intent(message) in setOf(GrimIntent.EXPAND, GrimIntent.REFLECT)
-        return generateGrimReply(history, message) { prompt ->
-            val response = if (needsRoom) {
+        val plan = GrimTurnPlanner.plan(message, history.isNotEmpty())
+        val outputBudget = plan.maxOutputTokens
+        return generateGrimReply(history, message, plan) { prompt ->
+            val response = if (outputBudget != null) {
                 client.value.generateContent(generateContentRequest(TextPart(prompt)) {
-                    maxOutputTokens = 650
+                    maxOutputTokens = outputBudget
                 })
             } else {
                 client.value.generateContent(prompt)

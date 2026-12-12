@@ -35,11 +35,5 @@ internal class GrimHistory(private val preferences: SharedPreferences) {
     }
 }
 
-private val reflectionRequest = Regex(
-    """^\s*reflect\s*:|\b(?:what does (?:this|that) say about me|what do you notice about me|help me understand myself|what patterns do you see in (?:me|my thinking)|who am i)\b""",
-    RegexOption.IGNORE_CASE
-)
-
-internal fun grimWantsReflection(message: String): Boolean = reflectionRequest.containsMatchIn(message)
-
-internal fun grimPrompt(history: List<GrimExchange>, message: String, repair: Boolean = false, expand: Boolean = GrimCognitiveLayer.intent(message) == GrimIntent.EXPAND): String = GrimCognitiveLayer.prompt(history, message, repair, expand)
+internal fun grimPrompt(history: List<GrimExchange>, message: String, repair: Boolean = false): String =
+    GrimCognitiveLayer.prompt(history, message, repair)
