@@ -133,8 +133,8 @@ class MainActivity : ComponentActivity() {
                     Surface(modifier = Modifier.fillMaxSize()) {
                         Box(modifier = Modifier.padding(24.dp), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                Text("Firebase configuration missing. Configure this build before signing in.", modifier = Modifier.testTag("firebase_configuration_missing"))
-                                Text("Open the offline journal or set up on-device Grim chat without an account.")
+                                Text("Use AlterEgo offline", modifier = Modifier.testTag("firebase_configuration_missing"))
+                                Text("Sign-in is unavailable in this build. Your journal and Grim chats stay on this device.")
                                 Button(onClick = { grim = true }, modifier = Modifier.testTag("open_offline_grim")) {
                                     Text("Chat with Grim")
                                 }
@@ -145,7 +145,10 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 } else {
-                    MirrorPersonaAuthGate(onOpenOfflineJournal = { offline = true })
+                    MirrorPersonaAuthGate(
+                        onOpenOfflineJournal = { offline = true },
+                        onOpenOfflineGrim = { grim = true }
+                    )
                 }
             }
         }
@@ -155,13 +158,18 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun MirrorPersonaAuthGate(
     auth: FirebaseAuth = Firebase.auth,
+    onOpenOfflineGrim: () -> Unit = {},
     onOpenOfflineJournal: () -> Unit = {}
 ) {
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
 
     if (user == null) {
-        AuthScreen(onAuthSuccess = {}, onOpenOfflineJournal = onOpenOfflineJournal)
+        AuthScreen(
+            onAuthSuccess = {},
+            onOpenOfflineJournal = onOpenOfflineJournal,
+            onOpenOfflineGrim = onOpenOfflineGrim
+        )
     } else {
         val uid = user.uid
         val displayName = user.displayName?.takeIf { it.isNotBlank() }

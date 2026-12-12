@@ -16,10 +16,30 @@ internal enum class GrimModelStatus(val label: String) {
     UNAVAILABLE("Gemini Nano is not available yet. Check Android and AICore updates, then try again.")
 }
 
+// Exact commands never enter model context or persisted chat.
+internal enum class GrimCommand(val command: String) {
+    HELP("/help"), PRIVACY("/privacy"), COUNT("/count"), STATS("/stats");
+
+    fun result(savedTurns: Int): String = when (this) {
+        STATS -> GrimPerformance.session.report()
+        HELP -> "/remember topic = fact • /memory • /correct topic = fact • /forget topic • /review revises the last answer • /stats shows cost • /privacy • /count"
+        PRIVACY -> "Recent chat and matching saved topics are used. Memory is local, unencrypted and separate from chat. No journal access or cloud fallback. Up to $GRIM_HISTORY_LIMIT exchanges stay on this device."
+        COUNT -> "$savedTurns of $GRIM_HISTORY_LIMIT exchanges saved on this device."
+    }
+
+    companion object {
+        fun parse(input: String): GrimCommand? {
+            val value = input.trim()
+            if (!value.startsWith('/')) return null
+            return entries.firstOrNull { it.command.equals(value, ignoreCase = true) }
+        }
+    }
+}
+
 internal interface GrimEngine : AutoCloseable {
     suspend fun status(): GrimModelStatus
     suspend fun download()
-    suspend fun reply(history: List<GrimExchange>, message: String): String
+    suspend fun reply(history: List<GrimExchange>, message: String, memory: String): String
     override fun close() {}
 }
 
@@ -29,7 +49,7 @@ internal fun createGrimEngine(): GrimEngine =
 private object UnavailableGrimEngine : GrimEngine {
     override suspend fun status() = GrimModelStatus.UNAVAILABLE
     override suspend fun download() = Unit
-    override suspend fun reply(history: List<GrimExchange>, message: String): String =
+    override suspend fun reply(history: List<GrimExchange>, message: String, memory: String): String =
         error("On-device model unavailable")
 }
 
@@ -50,11 +70,15 @@ private class NanoGrimEngine : GrimEngine {
         }
     }
 
-    override suspend fun reply(history: List<GrimExchange>, message: String): String {
-        check(status() == GrimModelStatus.READY)
-        val plan = GrimTurnPlanner.plan(message, history.isNotEmpty())
+    override suspend fun reply(history: List<GrimExchange>, message: String, memory: String): String {
+        if (message == "/review") return reviewGrimAnswer(history, memory) { prompt ->
+            client.value.generateContent(prompt).candidates.firstOrNull()?.text.orEmpty()
+        }
+        val plan = GrimPerformance.session.measure(GrimStep.PLAN) {
+            GrimTurnPlanner.plan(message, history.isNotEmpty())
+        }
         val outputBudget = plan.maxOutputTokens
-        return generateGrimReply(history, message, plan) { prompt ->
+        return generateGrimReply(history, message, plan, memory) { prompt ->
             val response = if (outputBudget != null) {
                 client.value.generateContent(generateContentRequest(TextPart(prompt)) {
                     maxOutputTokens = outputBudget

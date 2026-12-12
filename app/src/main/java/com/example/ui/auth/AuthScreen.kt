@@ -61,6 +61,7 @@ import com.example.R
 @Composable
 fun AuthScreen(
     onAuthSuccess: () -> Unit,
+    onOpenOfflineGrim: () -> Unit = {},
     onOpenOfflineJournal: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -233,6 +234,12 @@ fun AuthScreen(
                 }
             )
 
+            OutlinedButton(
+                onClick = onOpenOfflineGrim,
+                modifier = Modifier.fillMaxWidth().testTag("open_offline_grim")
+            ) {
+                Text("Chat with Grim offline")
+            }
             OutlinedButton(
                 onClick = onOpenOfflineJournal,
                 modifier = Modifier.fillMaxWidth().testTag("open_offline_journal")

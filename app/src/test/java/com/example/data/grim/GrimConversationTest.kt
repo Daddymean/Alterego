@@ -210,4 +210,99 @@ class GrimConversationTest {
         assertTrue(cancelled)
         assertEquals(2, calls)
     }
+
+    @Test fun directTurnSkipsSpecializedInstructionsAndUsesOneGeneration() = runTest {
+        var calls = 0
+        val answer = generateGrimReply(emptyList(), "Write a thank you note.") {
+            calls++
+            assertFalse(it.contains("Recent chat:"))
+            assertFalse(it.contains("Steelman"))
+            assertFalse(it.contains("one grounded observation"))
+            assertFalse(it.contains("Add new substance"))
+            "Thank you for helping."
+        }
+        assertEquals(1, calls)
+        assertEquals("Thank you for helping.", answer)
+    }
+
+    @Test fun localCommandsAreExactAndCaseInsensitive() {
+        assertEquals(GrimCommand.COUNT, GrimCommand.parse(" /COUNT "))
+        assertTrue(GrimCommand.COUNT.result(3).startsWith("3 of "))
+        assertTrue(GrimCommand.parse("/help with this") == null)
+        assertTrue(GrimCommand.parse("what is /privacy") == null)
+    }
+
+    @Test fun corruptHistoryIsPreservedUntilExplicitlyCleared() = runTest {
+        prefs.edit().putString("exchanges", "broken").commit()
+        val store = GrimHistory(prefs)
+        assertTrue(runCatching { store.load() }.isFailure)
+        assertEquals("broken", prefs.getString("exchanges", null))
+        store.save(emptyList())
+        assertTrue(store.load().isEmpty())
+    }
+
+    @Test fun explicitMemorySurvivesReopenAndCorrectsOnlyMatchingTopics() = runTest {
+        prefs.edit().clear().commit()
+        GrimMemory(prefs).execute("/remember auction = compare sold prices")
+        val reopened = GrimMemory(prefs)
+        assertEquals("", reopened.relevant("auctioneer"))
+        assertTrue(reopened.relevant("An AUCTION?").contains("sold prices"))
+        reopened.execute("/correct auction = include fees")
+        assertFalse(reopened.relevant("auction").contains("sold prices"))
+        assertTrue(reopened.relevant("auction").contains("include fees"))
+        reopened.execute("/forget auction")
+        assertEquals("", GrimMemory(prefs).relevant("auction"))
+    }
+
+    @Test fun reviewUsesPreviousRevisionAndStopsAfterTwoCalls() = runTest {
+        val history = listOf(GrimExchange("Original request", "First attempt"), GrimExchange("/review", "Revision"))
+        val calls = mutableListOf<String>()
+        val result = reviewGrimAnswer(history, "") {
+            calls += it
+            if (calls.size == 1) "Missing example" else "Improved revision"
+        }
+        assertEquals(2, calls.size)
+        assertTrue(calls.first().contains("Original request"))
+        assertTrue(calls.first().contains("Revision"))
+        assertTrue(calls.last().contains("Missing example"))
+        assertEquals("Improved revision", result)
+    }
+
+    @Test fun boundedMeasurementsAgeOutAndContainOnlyStageTotals() {
+        val stats = GrimPerformance()
+        stats.record(GrimStep.SAVE, 500_000_000, 20)
+        stats.record(GrimStep.PLAN, 1_000_000, 1)
+        assertEquals(GrimStep.SAVE, stats.slowest())
+        repeat(96) { stats.record(GrimStep.PLAN, 2_000_000, 1) }
+        assertEquals(GrimStep.PLAN, stats.slowest())
+        assertFalse(stats.report().contains("SAVE"))
+        assertTrue(stats.report().contains("192 elapsed"))
+    }
+
+    @Test fun expensiveReviewSkipsUnnecessaryRevision() = runTest {
+        val stats = GrimPerformance()
+        stats.record(GrimStep.REVISE, 100_000_000, 0)
+        var calls = 0
+        val result = reviewGrimAnswer(listOf(GrimExchange("Question", "Sound answer")), "", stats) {
+            calls++
+            assertTrue(it.contains("KEEP"))
+            "KEEP"
+        }
+        assertEquals(1, calls)
+        assertEquals("Sound answer", result)
+    }
+
+    @Test fun expensiveInferenceKeepsCompleteAnswerWithoutRegenerating() = runTest {
+        val stats = GrimPerformance()
+        stats.record(GrimStep.GENERATE, 500_000_000, 0)
+        val answer = "Compare completed sales for the same edition and condition. Deduct shipping and marketplace fees before deciding how much to bid."
+        val question = "What is stopping you?"
+        var calls = 0
+        val result = generateGrimReply(listOf(GrimExchange("Earlier", question)), "How should I bid?", performance = stats) {
+            calls++
+            "$answer $question"
+        }
+        assertEquals(answer, result)
+        assertEquals(1, calls)
+    }
 }
