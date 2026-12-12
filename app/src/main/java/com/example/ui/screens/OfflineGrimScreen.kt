@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
@@ -42,6 +42,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
 import com.example.data.grim.GrimPerformance
 import com.example.data.grim.GrimStep
+import com.example.data.grim.GrimContextOverflow
+import com.example.data.grim.preferenceDraft
 import com.example.data.grim.GrimMemory
 import com.example.data.grim.GrimCommand
 import com.example.data.grim.GrimEngine
@@ -214,10 +216,22 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
             reverseLayout = true,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(exchanges.asReversed()) { turn ->
+            itemsIndexed(exchanges.asReversed()) { index, turn ->
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("You: " + turn.message)
                     SelectionContainer { Text("Grim: " + turn.reply) }
+                    if (turn.memoryTopics.isNotEmpty()) {
+                        Text("Notes supplied • " + turn.memoryTopics.joinToString(),
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (index == 0 && !busy && draft.isEmpty()) {
+                        preferenceDraft(turn.message)?.let { suggestion ->
+                            TextButton(onClick = {
+                                draft = suggestion
+                                message = "Edit before saving. The always topic applies to every chat when recall is on."
+                            }) { Text("Review memory suggestion") }
+                        }
+                    }
                 }
             }
             item {
@@ -257,8 +271,9 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
                     committing = true
                     scope.launch {
                         try {
-                            message = memory.execute(prompt)
-                            draft = ""
+                            val result = memory.execute(prompt)
+                            message = result.message
+                            draft = result.draft
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -280,13 +295,16 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
                 message = if (review) "Reviewing and revising…" else "Grim is thinking…"
                 replyJob = scope.launch {
                     try {
-                        val reply = withTimeoutOrNull(if (review) 120_000L else 60_000L) {
-                            val notes = GrimPerformance.session.measure(GrimStep.MEMORY) { memory.relevant(subject) }
-                            engine.reply(exchanges, prompt, notes)
+                        val (reply, topics) = withTimeoutOrNull(if (review) 120_000L else 60_000L) {
+                            val notes = GrimPerformance.session.measure(GrimStep.MEMORY) { memory.recall(subject) }
+                            engine.reply(exchanges, prompt, notes.json) to notes.topics
                         }
-                            ?: error("Model timed out")
+                            ?: run {
+                                message = "Grim timed out. Your draft is still here."
+                                return@launch
+                            }
                         ensureActive()
-                        val updated = (exchanges + GrimExchange(prompt, reply)).takeLast(GRIM_HISTORY_LIMIT)
+                        val updated = (exchanges + GrimExchange(prompt, reply, topics)).takeLast(GRIM_HISTORY_LIMIT)
                         if (review && reply == exchanges.last().reply) {
                             draft = ""
                             discarding = false
@@ -303,6 +321,9 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
                         scope.launch { list.scrollToItem(0) }
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (_: GrimContextOverflow) {
+                        message = if (review) "The complete answer is too long to review on this device. Try asking for a shorter version."
+                        else "This request exceeds the model window. Shorten it or pause notes with /memory off."
                     } catch (_: Exception) {
                         message = if (committing) "Could not save the reply. Your draft is still here."
                         else "No reply received. Your draft is still here. Try again."

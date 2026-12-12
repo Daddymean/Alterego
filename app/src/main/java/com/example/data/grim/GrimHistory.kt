@@ -9,14 +9,21 @@ import org.json.JSONObject
 internal const val GRIM_MESSAGE_LIMIT = 800
 internal const val GRIM_HISTORY_LIMIT = 40
 
-internal data class GrimExchange(val message: String, val reply: String)
+internal data class GrimExchange(
+    val message: String,
+    val reply: String,
+    val memoryTopics: List<String> = emptyList()
+)
 
 internal class GrimHistory(private val preferences: SharedPreferences) {
     suspend fun load(): List<GrimExchange> = withContext(Dispatchers.IO) {
         val json = JSONArray(preferences.getString("exchanges", null) ?: "[]")
         (maxOf(0, json.length() - GRIM_HISTORY_LIMIT) until json.length()).map { index ->
             val turn = json.getJSONObject(index)
-            GrimExchange(turn.getString("message"), turn.getString("reply"))
+            val topics = turn.optJSONArray("memoryTopics")
+            GrimExchange(turn.getString("message"), turn.getString("reply"),
+                if (topics == null) emptyList() else List(minOf(3, topics.length())) { topics.getString(it) }
+            )
         }
     }
 
@@ -27,7 +34,9 @@ internal class GrimHistory(private val preferences: SharedPreferences) {
         } else {
             val json = JSONArray()
             exchanges.takeLast(GRIM_HISTORY_LIMIT).forEach { turn ->
-                json.put(JSONObject().put("message", turn.message).put("reply", turn.reply))
+                val item = JSONObject().put("message", turn.message).put("reply", turn.reply)
+                if (turn.memoryTopics.isNotEmpty()) item.put("memoryTopics", JSONArray(turn.memoryTopics))
+                json.put(item)
             }
             edit.putString("exchanges", json.toString())
         }
