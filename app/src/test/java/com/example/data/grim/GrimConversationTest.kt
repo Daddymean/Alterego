@@ -40,7 +40,7 @@ class GrimConversationTest {
         val history = listOf(GrimExchange("A dilemma", "What feels like the biggest obstacle?"))
         val prompts = mutableListOf<String>()
         val reply = generateGrimReply(history, "Tell me what to do next.") { prompt ->
-            prompts += prompt
+            prompts += prompt.prompt
             if (prompts.size == 1) "What feels like the biggest obstacle right now?"
             else "Pick the smallest reversible step and do it before dinner."
         }
@@ -78,7 +78,7 @@ class GrimConversationTest {
         val more = "Distinguish scarcity from demand: a rare pressing can still sit unsold for months. Compare actual sale dates and conditions, then count how many buyers showed up, not how many copies are currently listed."
         val prompts = mutableListOf<String>()
         val result = generateGrimReply(listOf(GrimExchange("Why do prices rise?", summary)), "Give me an expanded answer.") {
-            prompts += it
+            prompts += it.prompt
             if (prompts.size == 1) summary else more
         }
         assertEquals(2, prompts.size)
@@ -215,10 +215,10 @@ class GrimConversationTest {
         var calls = 0
         val answer = generateGrimReply(emptyList(), "Write a thank you note.") {
             calls++
-            assertFalse(it.contains("Recent chat:"))
-            assertFalse(it.contains("Steelman"))
-            assertFalse(it.contains("one grounded observation"))
-            assertFalse(it.contains("Add new substance"))
+            assertFalse(it.prompt.contains("Recent chat:"))
+            assertFalse(it.prompt.contains("Steelman"))
+            assertFalse(it.prompt.contains("one grounded observation"))
+            assertFalse(it.prompt.contains("Add new substance"))
             "Thank you for helping."
         }
         assertEquals(1, calls)
@@ -245,20 +245,20 @@ class GrimConversationTest {
         prefs.edit().clear().commit()
         GrimMemory(prefs).execute("/remember auction = compare sold prices")
         val reopened = GrimMemory(prefs)
-        assertEquals("", reopened.relevant("auctioneer"))
-        assertTrue(reopened.relevant("An AUCTION?").contains("sold prices"))
+        assertEquals("", reopened.recall("auctioneer").json)
+        assertTrue(reopened.recall("An AUCTION?").json.contains("sold prices"))
         reopened.execute("/correct auction = include fees")
-        assertFalse(reopened.relevant("auction").contains("sold prices"))
-        assertTrue(reopened.relevant("auction").contains("include fees"))
+        assertFalse(reopened.recall("auction").json.contains("sold prices"))
+        assertTrue(reopened.recall("auction").json.contains("include fees"))
         reopened.execute("/forget auction")
-        assertEquals("", GrimMemory(prefs).relevant("auction"))
+        assertEquals("", GrimMemory(prefs).recall("auction").json)
     }
 
     @Test fun reviewUsesPreviousRevisionAndStopsAfterTwoCalls() = runTest {
         val history = listOf(GrimExchange("Original request", "First attempt"), GrimExchange("/review", "Revision"))
         val calls = mutableListOf<String>()
         val result = reviewGrimAnswer(history, "") {
-            calls += it
+            calls += it.prompt
             if (calls.size == 1) "Missing example" else "Improved revision"
         }
         assertEquals(2, calls.size)
@@ -285,7 +285,7 @@ class GrimConversationTest {
         var calls = 0
         val result = reviewGrimAnswer(listOf(GrimExchange("Question", "Sound answer")), "", stats) {
             calls++
-            assertTrue(it.contains("KEEP"))
+            assertTrue(it.prompt.contains("KEEP"))
             "KEEP"
         }
         assertEquals(1, calls)
@@ -304,5 +304,85 @@ class GrimConversationTest {
         }
         assertEquals(answer, result)
         assertEquals(1, calls)
+    }
+
+    @Test fun shortRequestAvoidsTokenizerAndCompaction() = runTest {
+        val policy = GrimBudget(GrimCapabilities(4096)) { error("unexpected token count") }
+        val request = GrimRequest("Short question", GrimStep.GENERATE, 384) { error("unexpected compaction") }
+        assertEquals(GrimAllocation(request.prompt, 384), policy.allocate(request))
+    }
+
+    @Test fun tightBudgetKeepsLatestRequestAndAttachedNotes() = runTest {
+        val history = listOf(GrimExchange("Old topic", "Earlier"), GrimExchange("Recent topic", "Current"))
+        var counts = 0
+        val policy = GrimBudget(GrimCapabilities(1024)) { text ->
+            counts++
+            if ("Old topic" in text) 999 else 812
+        }
+        generateGrimReply(history, "Go deeper", memory = "Saved topic") { request ->
+            val result = policy.allocate(request)
+            assertFalse("Old topic" in result.prompt)
+            assertTrue("Current" in result.prompt)
+            assertTrue("Saved topic" in result.prompt)
+            assertTrue("Go deeper" in result.prompt)
+            assertEquals(212, result.outputTokens)
+            "A new detail."
+        }
+        assertEquals(2, counts)
+    }
+
+    @Test fun fullReviewNeverSilentlyDropsTheEndOfAnAnswer() = runTest {
+        val history = listOf(GrimExchange("Original", "x".repeat(3400) + "final detail"))
+        val policy = GrimBudget(GrimCapabilities(1024)) { 980 }
+        val failure = runCatching {
+            reviewGrimAnswer(history, "") {
+                assertTrue(it.prompt.contains("final detail"))
+                policy.allocate(it)
+                error("oversize request should stop before inference")
+            }
+        }.exceptionOrNull()
+        assertTrue(failure is GrimContextOverflow)
+    }
+
+    @Test fun recallPausePersistsWithoutErasingOrOverwritingNotes() = runTest {
+        prefs.edit().clear().commit()
+        val memory = GrimMemory(prefs)
+        memory.execute("/remember always = plain text")
+        memory.execute("/remember books = check editions")
+        val duplicate = memory.execute("/remember books = overwrite")
+        assertEquals("/remember books = overwrite", duplicate.draft)
+        memory.execute("/memory off")
+        val reopened = GrimMemory(prefs)
+        assertEquals(GrimRecall(), reopened.recall("books"))
+        assertTrue(reopened.execute("/memory").message.contains("check editions"))
+        reopened.execute("/memory on")
+        assertEquals(listOf("always", "books"), reopened.recall("Books, books!").topics)
+    }
+
+    @Test fun historyReadsLegacyRowsAndPersistsOnlyAttachedTopicNames() = runTest {
+        prefs.edit().clear().putString("exchanges", """[{"message":"hi","reply":"hello"}]""").commit()
+        val history = GrimHistory(prefs)
+        val old = history.load().single()
+        assertTrue(old.memoryTopics.isEmpty())
+        val latest = GrimExchange("Question", "Reply", listOf("always", "books"))
+        history.save(listOf(old, latest))
+        assertEquals(latest, GrimHistory(prefs).load().last())
+        assertFalse(grimPrompt(listOf(latest), "Next").contains("books"))
+    }
+
+    @Test fun preferenceSuggestionIsAnEditableDraftOnly() {
+        assertEquals("/remember always = I prefer short answers", preferenceDraft("I prefer short answers"))
+        assertEquals(null, preferenceDraft("What if I prefer short answers?"))
+        assertEquals(null, preferenceDraft("I prefer " + "x".repeat(240)))
+    }
+
+    @Test fun resettingTheWindowClearsPreviousHotspots() {
+        val stats = GrimPerformance()
+        stats.record(GrimStep.BUDGET, 10_000_000, 7)
+        stats.record(GrimStep.GENERATE, 30_000_000, 1)
+        assertTrue(stats.report().contains("Most app CPU time: BUDGET"))
+        assertEquals(GrimStep.GENERATE, stats.slowest())
+        stats.reset()
+        assertEquals(null, stats.slowest())
     }
 }

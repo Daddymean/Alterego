@@ -18,12 +18,16 @@ internal enum class GrimModelStatus(val label: String) {
 
 // Exact commands never enter model context or persisted chat.
 internal enum class GrimCommand(val command: String) {
-    HELP("/help"), PRIVACY("/privacy"), COUNT("/count"), STATS("/stats");
+    HELP("/help"), PRIVACY("/privacy"), COUNT("/count"), STATS("/stats"), RESET("/stats reset");
 
     fun result(savedTurns: Int): String = when (this) {
+        RESET -> {
+            GrimPerformance.session.reset()
+            "Timing window reset. Chat and memories are unchanged."
+        }
         STATS -> GrimPerformance.session.report()
-        HELP -> "/remember topic = fact • /memory • /correct topic = fact • /forget topic • /review revises the last answer • /stats shows cost • /privacy • /count"
-        PRIVACY -> "Recent chat and matching saved topics are used. Memory is local, unencrypted and separate from chat. No journal access or cloud fallback. Up to $GRIM_HISTORY_LIMIT exchanges stay on this device."
+        HELP -> "/remember topic = fact • /memory lists notes • /memory off or on • /correct topic = fact • /forget topic • /review revises the last answer • /stats shows cost • /stats reset • /privacy • /count"
+        PRIVACY -> "Recent chat is used. /memory off pauses note retrieval. Attached topic names stay in chat until cleared. Memory is local, unencrypted and separate from chat. No journal access or cloud fallback. Up to $GRIM_HISTORY_LIMIT exchanges stay on this device."
         COUNT -> "$savedTurns of $GRIM_HISTORY_LIMIT exchanges saved on this device."
     }
 
@@ -70,24 +74,29 @@ private class NanoGrimEngine : GrimEngine {
         }
     }
 
-    override suspend fun reply(history: List<GrimExchange>, message: String, memory: String): String {
-        if (message == "/review") return reviewGrimAnswer(history, memory) { prompt ->
-            client.value.generateContent(prompt).candidates.firstOrNull()?.text.orEmpty()
+    private var budget: GrimBudget? = null
+
+    private suspend fun infer(request: GrimRequest): String {
+        val performance = GrimPerformance.session
+        val allocation = performance.measure(GrimStep.BUDGET) {
+            val policy = budget ?: GrimBudget(GrimCapabilities(client.value.getTokenLimit())) { text ->
+                client.value.countTokens(generateContentRequest(TextPart(text)) {}).totalTokens
+            }.also { budget = it }
+            policy.allocate(request)
         }
+        return performance.measure(request.step) {
+            client.value.generateContent(generateContentRequest(TextPart(allocation.prompt)) {
+                maxOutputTokens = allocation.outputTokens
+            }).candidates.firstOrNull()?.text.orEmpty()
+        }
+    }
+
+    override suspend fun reply(history: List<GrimExchange>, message: String, memory: String): String {
+        if (message == "/review") return reviewGrimAnswer(history, memory, generate = ::infer)
         val plan = GrimPerformance.session.measure(GrimStep.PLAN) {
             GrimTurnPlanner.plan(message, history.isNotEmpty())
         }
-        val outputBudget = plan.maxOutputTokens
-        return generateGrimReply(history, message, plan, memory) { prompt ->
-            val response = if (outputBudget != null) {
-                client.value.generateContent(generateContentRequest(TextPart(prompt)) {
-                    maxOutputTokens = outputBudget
-                })
-            } else {
-                client.value.generateContent(prompt)
-            }
-            response.candidates.firstOrNull()?.text.orEmpty()
-        }
+        return generateGrimReply(history, message, plan, memory, generate = ::infer)
     }
 
     override fun close() {
