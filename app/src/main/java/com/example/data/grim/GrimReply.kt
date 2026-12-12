@@ -76,9 +76,17 @@ internal suspend fun generateGrimReply(
     val priorAnswers = if (plan.followUp) history.takeLast(3).mapNotNull { turn ->
         turn.reply.takeUnless { it == GRIM_DEPTH_LIMIT_MESSAGE }
     } else emptyList()
-    fun isEcho(text: String) = priorAnswers.isNotEmpty() && GrimResponsePolicy.echoes(text, priorAnswers)
+    // Compare like with like: a recycled question may have been removed from
+    // the candidate, so retain both the original and question-filtered history.
+    val comparableAnswers by lazy(LazyThreadSafetyMode.NONE) {
+        priorAnswers.flatMap { answer ->
+            val filtered = withoutRepeated(answer)
+            if (filtered == answer) listOf(answer) else listOf(answer, filtered)
+        }
+    }
+    fun isEcho(text: String) = priorAnswers.isNotEmpty() && GrimResponsePolicy.echoes(text, comparableAnswers)
     val preserved = withoutRepeated(first)
-    val echo = isEcho(preserved)
+    val echo = isEcho(first) || isEcho(preserved)
     if (!echo && preserved == first) return first
 
     // When inference dominates, retain a substantive answer after removing a recycled
