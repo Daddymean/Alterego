@@ -240,4 +240,31 @@ class GrimConversationTest {
         store.save(emptyList())
         assertTrue(store.load().isEmpty())
     }
+
+    @Test fun explicitMemorySurvivesReopenAndCorrectsOnlyMatchingTopics() = runTest {
+        prefs.edit().clear().commit()
+        GrimMemory(prefs).execute("/remember auction = compare sold prices")
+        val reopened = GrimMemory(prefs)
+        assertEquals("", reopened.relevant("auctioneer"))
+        assertTrue(reopened.relevant("An AUCTION?").contains("sold prices"))
+        reopened.execute("/correct auction = include fees")
+        assertFalse(reopened.relevant("auction").contains("sold prices"))
+        assertTrue(reopened.relevant("auction").contains("include fees"))
+        reopened.execute("/forget auction")
+        assertEquals("", GrimMemory(prefs).relevant("auction"))
+    }
+
+    @Test fun reviewUsesPreviousRevisionAndStopsAfterTwoCalls() = runTest {
+        val history = listOf(GrimExchange("Original request", "First attempt"), GrimExchange("/review", "Revision"))
+        val calls = mutableListOf<String>()
+        val result = reviewGrimAnswer(history, "") {
+            calls += it
+            if (calls.size == 1) "Missing example" else "Improved revision"
+        }
+        assertEquals(2, calls.size)
+        assertTrue(calls.first().contains("Original request"))
+        assertTrue(calls.first().contains("Revision"))
+        assertTrue(calls.last().contains("Missing example"))
+        assertEquals("Improved revision", result)
+    }
 }

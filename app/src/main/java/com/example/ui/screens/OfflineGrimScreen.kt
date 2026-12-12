@@ -37,6 +37,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.grim.GRIM_HISTORY_LIMIT
 import com.example.data.grim.GRIM_MESSAGE_LIMIT
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
+import com.example.data.grim.GrimMemory
 import com.example.data.grim.GrimCommand
 import com.example.data.grim.GrimEngine
 import com.example.data.grim.GrimExchange
@@ -54,6 +58,9 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val history = remember(context) {
         GrimHistory(context.getSharedPreferences("grim_offline_chat", Context.MODE_PRIVATE))
+    }
+    val memory = remember(context) {
+        GrimMemory(context.getSharedPreferences("grim_explicit_memory", Context.MODE_PRIVATE))
     }
     val engine = remember { createGrimEngine() }
     DisposableEffect(engine) { onDispose { runCatching { engine.close() } } }
@@ -91,7 +98,8 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
 
     var modelRequested by remember { mutableStateOf(false) }
     val command = remember(draft) { GrimCommand.parse(draft) }
-    val needsModel = draft.isNotBlank() && (!draft.trimStart().startsWith('/') || draft.trim().contains(' '))
+    val local = draft.trimStart().startsWith('/') && draft.trim() != "/review"
+    val needsModel = draft.isNotBlank() && !local
     LaunchedEffect(needsModel, modelRequested) {
         if (needsModel && !modelRequested) modelRequested = true
     }
@@ -127,7 +135,7 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
         AlertDialog(
             onDismissRequest = { clearDialog = false },
             title = { Text("Clear local Grim chat?") },
-            text = { Text("This permanently removes saved chat history, including any unreadable messages. Your journal stays intact.") },
+            text = { Text("This permanently removes saved chat history, including any unreadable messages. Saved memories and your journal stay intact. Use /forget topic to erase a memory.") },
             dismissButton = { TextButton(onClick = { clearDialog = false }) { Text("Cancel") } },
             confirmButton = {
                 TextButton(onClick = {
@@ -214,7 +222,11 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
                 Text("Grim • On-device only. No cloud fallback or journal access. The latest $GRIM_HISTORY_LIMIT exchanges are saved here. Type /help for local commands.")
             }
         }
-        if (message.isNotBlank()) Text(message)
+        if (message.isNotBlank()) {
+            val scroll = rememberScrollState()
+            LaunchedEffect(message) { scroll.scrollTo(0) }
+            Text(message, modifier = Modifier.heightIn(max = 132.dp).verticalScroll(scroll))
+        }
         OutlinedTextField(
             value = draft,
             onValueChange = {
@@ -230,7 +242,7 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
         )
         Button(
             enabled = !busy && loaded && draft.isNotBlank() &&
-                (command != null || modelStatus == GrimModelStatus.READY),
+                (local || modelStatus == GrimModelStatus.READY),
             onClick = send@{
                 if (command != null) {
                     message = command.result(exchanges.size)
@@ -238,11 +250,37 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
                     return@send
                 }
                 val prompt = draft.trim()
+                if (local) {
+                    busy = true
+                    committing = true
+                    scope.launch {
+                        try {
+                            message = memory.execute(prompt)
+                            draft = ""
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            message = "Memory operation failed. Check /memory before retrying."
+                        } finally {
+                            committing = false
+                            busy = false
+                        }
+                    }
+                    return@send
+                }
+                val review = prompt == "/review"
+                val subject = if (review) exchanges.lastOrNull { it.message != "/review" }?.message else prompt
+                if (subject == null) {
+                    message = "Send a question first so there is an answer to review."
+                    return@send
+                }
                 busy = true
-                message = "Grim is thinking…"
+                message = if (review) "Reviewing and revising…" else "Grim is thinking…"
                 replyJob = scope.launch {
                     try {
-                        val reply = withTimeoutOrNull(60_000) { engine.reply(exchanges, prompt) }
+                        val reply = withTimeoutOrNull(if (review) 120_000L else 60_000L) {
+                            engine.reply(exchanges, prompt, memory.relevant(subject))
+                        }
                             ?: error("Model timed out")
                         ensureActive()
                         val updated = (exchanges + GrimExchange(prompt, reply)).takeLast(GRIM_HISTORY_LIMIT)
@@ -267,7 +305,7 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
                 }
             },
             modifier = Modifier.testTag("offline_grim_send")
-        ) { Text(if (command == null) "Send" else "Run locally") }
+        ) { Text(if (local) "Run locally" else "Send") }
     }
 }
 

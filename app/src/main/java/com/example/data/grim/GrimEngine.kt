@@ -21,8 +21,8 @@ internal enum class GrimCommand(val command: String) {
     HELP("/help"), PRIVACY("/privacy"), COUNT("/count");
 
     fun result(savedTurns: Int): String = when (this) {
-        HELP -> "/privacy shows what stays on this device. /count shows saved exchanges. Commands are never saved."
-        PRIVACY -> "Only recent chat is used. No journal access or cloud fallback. Up to $GRIM_HISTORY_LIMIT exchanges stay on this device."
+        HELP -> "/remember topic = fact • /memory • /correct topic = fact • /forget topic • /review revises the last answer in two passes • /privacy • /count"
+        PRIVACY -> "Recent chat and matching saved topics are used. Memory is local, unencrypted and separate from chat. No journal access or cloud fallback. Up to $GRIM_HISTORY_LIMIT exchanges stay on this device."
         COUNT -> "$savedTurns of $GRIM_HISTORY_LIMIT exchanges saved on this device."
     }
 
@@ -38,7 +38,7 @@ internal enum class GrimCommand(val command: String) {
 internal interface GrimEngine : AutoCloseable {
     suspend fun status(): GrimModelStatus
     suspend fun download()
-    suspend fun reply(history: List<GrimExchange>, message: String): String
+    suspend fun reply(history: List<GrimExchange>, message: String, memory: String): String
     override fun close() {}
 }
 
@@ -48,7 +48,7 @@ internal fun createGrimEngine(): GrimEngine =
 private object UnavailableGrimEngine : GrimEngine {
     override suspend fun status() = GrimModelStatus.UNAVAILABLE
     override suspend fun download() = Unit
-    override suspend fun reply(history: List<GrimExchange>, message: String): String =
+    override suspend fun reply(history: List<GrimExchange>, message: String, memory: String): String =
         error("On-device model unavailable")
 }
 
@@ -69,10 +69,13 @@ private class NanoGrimEngine : GrimEngine {
         }
     }
 
-    override suspend fun reply(history: List<GrimExchange>, message: String): String {
+    override suspend fun reply(history: List<GrimExchange>, message: String, memory: String): String {
+        if (message == "/review") return reviewGrimAnswer(history, memory) { prompt ->
+            client.value.generateContent(prompt).candidates.firstOrNull()?.text.orEmpty()
+        }
         val plan = GrimTurnPlanner.plan(message, history.isNotEmpty())
         val outputBudget = plan.maxOutputTokens
-        return generateGrimReply(history, message, plan) { prompt ->
+        return generateGrimReply(history, message, plan, memory) { prompt ->
             val response = if (outputBudget != null) {
                 client.value.generateContent(generateContentRequest(TextPart(prompt)) {
                     maxOutputTokens = outputBudget
