@@ -12,6 +12,8 @@ Acceptance: exact-head Android build, tests and lint; Pixel offline, mixed refle
 
 Opening chat reads local history. Model setup starts on ordinary input or explicit request. Exact /help, /privacy and /count commands render transient results without generation, context assembly or a history write. Readiness is checked on setup and after generation failure instead of before every send.
 
+Arithmetic is code, not inference (GRIM-03). /calc evaluates a bounded expression locally, and /bid computes a whole-dollar bid ceiling from sell price, fees, shipping, desired profit and buyer's premium, echoing every input so a corrected premium visibly retires the old ceiling. Both require their inputs explicitly, guess nothing, and write no history. The synthetic Lot 42 fixture (sell 120, fees 18, ship 12, profit 30: limit 52 at 15% premium, 48 at 25%) is covered by unit tests.
+
 The planner checks continuation only for depth requests with history. Direct prompts omit exploration and reflection instructions. The response path returns immediately for an ordinary statement. Question matching runs only when a question appears, and ordered copy detection runs only for explicit follow-ups. One optional repair reuses the serialized context. These bounds describe code paths, not measured device latency.
 
 ## Persistent notes and recursive review

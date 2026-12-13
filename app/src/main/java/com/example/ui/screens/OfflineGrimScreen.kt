@@ -52,6 +52,7 @@ import com.example.data.grim.GrimExchange
 import com.example.data.grim.GrimHistory
 import com.example.data.grim.GrimModelStatus
 import com.example.data.grim.createGrimEngine
+import com.example.data.grim.grimLocalCommand
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -267,6 +268,13 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
                     return@send
                 }
                 val prompt = draft.trim()
+                // Exact arithmetic runs in code: no model call, no history write.
+                val localResult = grimLocalCommand(prompt)
+                if (localResult != null) {
+                    message = localResult
+                    draft = ""
+                    return@send
+                }
                 if (local) {
                     busy = true
                     committing = true
