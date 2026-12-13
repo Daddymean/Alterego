@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.heightIn
 import com.example.data.grim.GrimPerformance
 import com.example.data.grim.GrimStep
 import com.example.data.grim.GrimContextOverflow
+import com.example.data.grim.GrimReviewNeedsContext
 import com.example.data.grim.preferenceDraft
 import com.example.data.grim.GrimMemory
 import com.example.data.grim.GrimCommand
@@ -321,8 +322,10 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
                         scope.launch { list.scrollToItem(0) }
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (_: GrimReviewNeedsContext) {
+                        message = "Grim needs the original facts to review this. Restate the relevant details in chat, then try again."
                     } catch (_: GrimContextOverflow) {
-                        message = if (review) "The complete answer is too long to review on this device. Try asking for a shorter version."
+                        message = if (review) "The answer and its source details don’t fit the model window. Restate the key facts and ask for a shorter answer."
                         else "This request exceeds the model window. Shorten it or pause notes with /memory off."
                     } catch (_: Exception) {
                         message = if (committing) "Could not save the reply. Your draft is still here."
