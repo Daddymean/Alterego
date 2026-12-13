@@ -5,7 +5,9 @@ package com.example.data.grim
 internal object GrimReplyCleanup {
     private const val JOIN = ", and "
     private val line = Regex("""(?m)^.+$""")
-    private val periodSentence = Regex("""([^.!?]+)\.""")
+    // A leftmost body starts at a boundary. Retrying every suffix of an
+    // unfinished sentence is quadratic, and the body cannot consume a period.
+    internal val periodSentence = Regex("""(?:\A|(?<=[.!?]))([^.!?]++)\.""")
     private val markdownLine = Regex("""^\s*(?:[-*+#>]|[0-9]+[.)]\s)""")
     private val word = Regex("""[\p{L}\p{N}]+""")
 
