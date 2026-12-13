@@ -57,8 +57,13 @@ private fun bidResult(args: String): String {
         val raw = token.substringAfter('=', "")
         val value = raw.removePrefix("$").removeSuffix("%").replace(",", "")
             .toBigDecimalOrNull()
+        // Bound scale and precision before any arithmetic: scientific-notation
+        // extremes like 1e-2147483647 parse fine but throw ArithmeticException
+        // in movePointLeft, and this runs in a button callback with no handler.
         if (key !in setOf("sell", "fees", "ship", "profit", "premium", "ask") ||
-            value == null || value.signum() < 0 || fields.put(key, value) != null
+            value == null || value.signum() < 0 ||
+            value.precision() > 18 || value.scale() !in -18..18 ||
+            fields.put(key, value) != null
         ) return BID_USAGE
     }
     val sell = fields["sell"] ?: return BID_USAGE
@@ -70,18 +75,27 @@ private fun bidResult(args: String): String {
 
     // Whole-dollar ceiling: the most that can be bid while the hammer price
     // plus buyer's premium still fits the budget left after fixed costs.
-    val budget = sell - fees - ship - profit
-    val premiumFactor = BigDecimal.ONE + premium.movePointLeft(2)
-    val ceiling = if (budget.signum() < 0) BigDecimal.ONE.negate()
-        else budget.divide(premiumFactor, 0, RoundingMode.FLOOR)
-    val inputs = "sell ${money(sell)} · fees ${money(fees)} · ship ${money(ship)} · " +
-        "profit ${money(profit)} · premium ${formatNumber(premium.toDouble())}%"
-    if (ceiling.signum() < 0) return "PASS · no bid fits. $inputs leaves ${money(budget)} before premium."
-    val limit = "LIMIT ${money(ceiling)} · $inputs"
-    if (ask == null) return limit
-    val projected = sell - fees - ship - ask * premiumFactor
-    val verdict = if (ask <= ceiling) "BUY" else "PASS"
-    return "$verdict AT ${money(ask)} · $limit · projected profit ${money(projected)}"
+    // Arithmetic failures are invalid input, never a crash in the UI.
+    return try {
+        val budget = sell - fees - ship - profit
+        val premiumFactor = BigDecimal.ONE + premium.movePointLeft(2)
+        val ceiling = if (budget.signum() < 0) BigDecimal.ONE.negate()
+            else budget.divide(premiumFactor, 0, RoundingMode.FLOOR)
+        val inputs = "sell ${money(sell)} · fees ${money(fees)} · ship ${money(ship)} · " +
+            "profit ${money(profit)} · premium ${formatNumber(premium.toDouble())}%"
+        if (ceiling.signum() < 0) {
+            "PASS · no bid fits. $inputs leaves ${money(budget)} before premium."
+        } else {
+            val limit = "LIMIT ${money(ceiling)} · $inputs"
+            if (ask == null) limit else {
+                val projected = sell - fees - ship - ask * premiumFactor
+                val verdict = if (ask <= ceiling) "BUY" else "PASS"
+                "$verdict AT ${money(ask)} · $limit · projected profit ${money(projected)}"
+            }
+        }
+    } catch (_: ArithmeticException) {
+        BID_USAGE
+    }
 }
 
 private fun money(value: BigDecimal): String = money(value.toDouble())
