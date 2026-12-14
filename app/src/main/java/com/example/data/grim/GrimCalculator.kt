@@ -16,7 +16,8 @@ private const val CALC_USAGE =
 private const val BID_USAGE =
     "Use /bid sell=120 premium=25 with optional fees= ship= profit= ask=, " +
         "for example /bid sell=120 fees=18 ship=12 profit=30 premium=25 ask=50. " +
-        "sell and premium are required; nothing is guessed."
+        "sell and premium are required. Use dollar amounts except for premium (a percentage). " +
+        "Purchase tax is not calculated separately."
 
 private const val MAX_EXPRESSION_CHARS = 200
 private const val MAX_BID_CHARS = 500
@@ -63,8 +64,9 @@ private fun bidResult(args: String): String {
     for (token in args.split(Regex("\\s+")).filter { it.isNotEmpty() }) {
         val key = token.substringBefore('=', "").lowercase(Locale.ROOT)
         val raw = token.substringAfter('=', "")
-        val value = raw.removePrefix("$").removeSuffix("%").replace(",", "")
-            .toBigDecimalOrNull()
+        val amount = if (key == "premium") raw.removeSuffix("%") else raw.removePrefix("$")
+        if ('$' in amount || '%' in amount) return BID_USAGE
+        val value = amount.replace(",", "").toBigDecimalOrNull()
         // Bound scale and precision before any arithmetic: scientific-notation
         // extremes like 1e-2147483647 parse fine but throw ArithmeticException
         // in movePointLeft, and this runs in a button callback with no handler.
