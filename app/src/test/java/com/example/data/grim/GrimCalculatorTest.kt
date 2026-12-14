@@ -48,6 +48,26 @@ class GrimCalculatorTest {
         assertTrue(buy.startsWith("BUY AT $48"))
     }
 
+    @Test fun bidRejectsPercentageOnEveryDollarField() {
+        val inputs = linkedMapOf(
+            "sell" to "120", "fees" to "18", "ship" to "20", "profit" to "30",
+            "premium" to "25", "ask" to "43",
+        )
+        for (field in inputs.keys - "premium") {
+            val args = (inputs + (field to "15%")).entries.joinToString(" ") { "${it.key}=${it.value}" }
+            val result = grimLocalCommand("/bid $args")!!
+            assertTrue(field, result.startsWith("Use /bid"))
+            assertTrue(field, result.contains("dollar amounts"))
+        }
+    }
+
+    @Test fun bidRejectsDollarsOnPremiumButAcceptsCorrectUnits() {
+        assertTrue(grimLocalCommand("/bid sell=120 premium=$25")!!.startsWith("Use /bid"))
+        val result = grimLocalCommand("/bid sell=$120 fees=$18 ship=20 profit=30 premium=25% ask=43")!!
+        assertTrue(result.startsWith("PASS AT $43 · LIMIT $41"))
+        assertTrue(result.contains("projected profit $28.25"))
+    }
+
     @Test fun bidPreservesExactMonetaryBoundaries() {
         // Regression: 33 / 1.1 in doubles is 29.999..., which floored to $29.
         // A $30 bid plus 10% premium fits a $33 budget exactly.
