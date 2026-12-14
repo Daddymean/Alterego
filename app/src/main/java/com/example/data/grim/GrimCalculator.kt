@@ -1,5 +1,7 @@
 package com.example.data.grim
 
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.Locale
 import kotlin.math.floor
 
@@ -46,36 +48,57 @@ private fun calcResult(args: String): String {
 }
 
 private fun bidResult(args: String): String {
-    val fields = mutableMapOf<String, Double>()
+    // Decimal, not Double: money boundaries must be exact. With doubles,
+    // 33 / 1.1 is 29.999... and floors to a $29 limit when a $30 bid plus
+    // its 10% premium fits a $33 budget exactly.
+    val fields = mutableMapOf<String, BigDecimal>()
     for (token in args.split(Regex("\\s+")).filter { it.isNotEmpty() }) {
         val key = token.substringBefore('=', "").lowercase(Locale.ROOT)
         val raw = token.substringAfter('=', "")
-        val value = raw.removePrefix("$").removeSuffix("%").replace(",", "").toDoubleOrNull()
+        val value = raw.removePrefix("$").removeSuffix("%").replace(",", "")
+            .toBigDecimalOrNull()
+        // Bound scale and precision before any arithmetic: scientific-notation
+        // extremes like 1e-2147483647 parse fine but throw ArithmeticException
+        // in movePointLeft, and this runs in a button callback with no handler.
         if (key !in setOf("sell", "fees", "ship", "profit", "premium", "ask") ||
-            value == null || !value.isFinite() || value < 0.0 || fields.put(key, value) != null
+            value == null || value.signum() < 0 ||
+            value.precision() > 18 || value.scale() !in -18..18 ||
+            fields.put(key, value) != null
         ) return BID_USAGE
     }
     val sell = fields["sell"] ?: return BID_USAGE
     val premium = fields["premium"] ?: return BID_USAGE
-    val fees = fields["fees"] ?: 0.0
-    val ship = fields["ship"] ?: 0.0
-    val profit = fields["profit"] ?: 0.0
+    val fees = fields["fees"] ?: BigDecimal.ZERO
+    val ship = fields["ship"] ?: BigDecimal.ZERO
+    val profit = fields["profit"] ?: BigDecimal.ZERO
     val ask = fields["ask"]
 
     // Whole-dollar ceiling: the most that can be bid while the hammer price
     // plus buyer's premium still fits the budget left after fixed costs.
-    val budget = sell - fees - ship - profit
-    val ceiling = floor(budget / (1.0 + premium / 100.0))
-    val inputs = "sell ${money(sell)} · fees ${money(fees)} · ship ${money(ship)} · " +
-        "profit ${money(profit)} · premium ${formatNumber(premium)}%"
-    if (ceiling < 0.0) return "PASS · no bid fits. $inputs leaves ${money(budget)} before premium."
-    val limit = "LIMIT ${money(ceiling)} · $inputs"
-    if (ask == null) return limit
-    val projected = sell - fees - ship - ask * (1.0 + premium / 100.0)
-    val verdict = if (ask <= ceiling) "BUY" else "PASS"
-    return "$verdict AT ${money(ask)} · $limit · projected profit ${money(projected)}"
+    // Arithmetic failures are invalid input, never a crash in the UI.
+    return try {
+        val budget = sell - fees - ship - profit
+        val premiumFactor = BigDecimal.ONE + premium.movePointLeft(2)
+        val ceiling = if (budget.signum() < 0) BigDecimal.ONE.negate()
+            else budget.divide(premiumFactor, 0, RoundingMode.FLOOR)
+        val inputs = "sell ${money(sell)} · fees ${money(fees)} · ship ${money(ship)} · " +
+            "profit ${money(profit)} · premium ${formatNumber(premium.toDouble())}%"
+        if (ceiling.signum() < 0) {
+            "PASS · no bid fits. $inputs leaves ${money(budget)} before premium."
+        } else {
+            val limit = "LIMIT ${money(ceiling)} · $inputs"
+            if (ask == null) limit else {
+                val projected = sell - fees - ship - ask * premiumFactor
+                val verdict = if (ask <= ceiling) "BUY" else "PASS"
+                "$verdict AT ${money(ask)} · $limit · projected profit ${money(projected)}"
+            }
+        }
+    } catch (_: ArithmeticException) {
+        BID_USAGE
+    }
 }
 
+private fun money(value: BigDecimal): String = money(value.toDouble())
 private fun money(value: Double): String =
     if (value == floor(value) && kotlin.math.abs(value) < 1e15) {
         "$" + String.format(Locale.US, "%,.0f", value)

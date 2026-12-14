@@ -48,6 +48,23 @@ class GrimCalculatorTest {
         assertTrue(buy.startsWith("BUY AT $48"))
     }
 
+    @Test fun bidPreservesExactMonetaryBoundaries() {
+        // Regression: 33 / 1.1 in doubles is 29.999..., which floored to $29.
+        // A $30 bid plus 10% premium fits a $33 budget exactly.
+        val result = grimLocalCommand("/bid sell=33 premium=10 ask=30")!!
+        assertTrue(result.startsWith("BUY AT $30"))
+        assertTrue(result.contains("LIMIT $30"))
+    }
+
+    @Test fun bidRejectsExtremeScientificNotationInsteadOfThrowing() {
+        // Regression: 1e-2147483647 parses as BigDecimal but threw
+        // ArithmeticException in movePointLeft, crashing the screen.
+        assertTrue(grimLocalCommand("/bid sell=33 premium=1e-2147483647")!!
+            .startsWith("Use /bid"))
+        assertTrue(grimLocalCommand("/bid sell=1e2147483647 premium=10")!!
+            .startsWith("Use /bid"))
+    }
+
     @Test fun bidEchoesEveryInputSoAssumptionsStayVisible() {
         val result = grimLocalCommand("/bid sell=85 fees=18 ship=12 profit=30 premium=25 ask=40")!!
         assertTrue(result.startsWith("PASS AT $40"))
