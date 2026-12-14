@@ -7,16 +7,19 @@ import kotlin.math.floor
 
 // Deterministic local arithmetic (GRIM-03): exact commands run in code with
 // zero model calls, so a corrected premium or fee never waits on inference
-// and never gets reconstructed from a prior generated answer. Results are
-// transient like /count: nothing is saved to chat or memory.
+// and never gets reconstructed from a prior generated answer. /bid answers
+// are recorded with their inputs for the session (GRIM-02, GrimBidRecord.kt)
+// so a correction supersedes the old ceiling; nothing is saved to chat,
+// memory, or durable storage.
 
 private const val CALC_USAGE =
     "Use /calc with numbers and + - * / ( ), for example /calc 120 - 18 - 12. " +
         "A trailing % means percent: /calc 120 * 15%."
-private const val BID_USAGE =
+internal const val BID_USAGE =
     "Use /bid sell=120 premium=25 with optional fees= ship= profit= ask=, " +
         "for example /bid sell=120 fees=18 ship=12 profit=30 premium=25 ask=50. " +
-        "sell and premium are required; nothing is guessed."
+        "sell and premium are required; nothing is guessed. " +
+        "Correct the current record with /bid correct premium=25; see it with /bid current."
 
 private const val MAX_EXPRESSION_CHARS = 200
 private const val MAX_BID_CHARS = 500
@@ -56,11 +59,16 @@ private fun bidResult(args: String): String {
     // seconds inside BigDecimal parsing on the UI thread. The longest
     // legitimate /bid line is well under this.
     if (args.length > MAX_BID_CHARS) return BID_USAGE
+    if (args.equals("current", ignoreCase = true)) return bidCurrentResult()
+    val correcting = args.equals("correct", ignoreCase = true) ||
+        args.startsWith("correct ", ignoreCase = true) ||
+        args.startsWith("correct\t", ignoreCase = true)
+    val fieldArgs = if (correcting) args.substring("correct".length).trim() else args
     // Decimal, not Double: money boundaries must be exact. With doubles,
     // 33 / 1.1 is 29.999... and floors to a $29 limit when a $30 bid plus
     // its 10% premium fits a $33 budget exactly.
     val fields = mutableMapOf<String, BigDecimal>()
-    for (token in args.split(Regex("\\s+")).filter { it.isNotEmpty() }) {
+    for (token in fieldArgs.split(Regex("\\s+")).filter { it.isNotEmpty() }) {
         val key = token.substringBefore('=', "").lowercase(Locale.ROOT)
         val raw = token.substringAfter('=', "")
         val value = raw.removePrefix("$").removeSuffix("%").replace(",", "")
@@ -74,33 +82,23 @@ private fun bidResult(args: String): String {
             fields.put(key, value) != null
         ) return BID_USAGE
     }
+    if (correcting) return bidCorrectResult(fields)
     val sell = fields["sell"] ?: return BID_USAGE
     val premium = fields["premium"] ?: return BID_USAGE
-    val fees = fields["fees"] ?: BigDecimal.ZERO
-    val ship = fields["ship"] ?: BigDecimal.ZERO
-    val profit = fields["profit"] ?: BigDecimal.ZERO
-    val ask = fields["ask"]
-
-    // Whole-dollar ceiling: the most that can be bid while the hammer price
-    // plus buyer's premium still fits the budget left after fixed costs.
+    val inputs = BidInputs(
+        sell = sell,
+        fees = fields["fees"] ?: BigDecimal.ZERO,
+        ship = fields["ship"] ?: BigDecimal.ZERO,
+        profit = fields["profit"] ?: BigDecimal.ZERO,
+        premium = premium,
+        ask = fields["ask"],
+    )
+    // GRIM-02: the answer is recorded with its inputs, so a later
+    // correction supersedes this ceiling instead of leaving it standing.
     // Arithmetic failures are invalid input, never a crash in the UI.
     return try {
-        val budget = sell - fees - ship - profit
-        val premiumFactor = BigDecimal.ONE + premium.movePointLeft(2)
-        val ceiling = if (budget.signum() < 0) BigDecimal.ONE.negate()
-            else budget.divide(premiumFactor, 0, RoundingMode.FLOOR)
-        val inputs = "sell ${money(sell)} · fees ${money(fees)} · ship ${money(ship)} · " +
-            "profit ${money(profit)} · premium ${formatDecimal(premium)}%"
-        if (ceiling.signum() < 0) {
-            "PASS · no bid fits. $inputs leaves ${money(budget)} before premium."
-        } else {
-            val limit = "LIMIT ${money(ceiling)} · $inputs"
-            if (ask == null) limit else {
-                val projected = sell - fees - ship - ask * premiumFactor
-                val verdict = if (ask <= ceiling) "BUY" else "PASS"
-                "$verdict AT ${money(ask)} · $limit · projected profit ${money(projected)}"
-            }
-        }
+        val prior = grimBidRecords.current()
+        renderBidRecord(grimBidRecords.submit(inputs), prior)
     } catch (_: ArithmeticException) {
         BID_USAGE
     }
@@ -110,7 +108,7 @@ private fun bidResult(args: String): String {
 // values (999,999,999,999,999,999 came out as $1,000,000,000,000,000,000.00).
 // Whole dollars print without cents; anything else rounds to cents, and a
 // result that rounds to zero never prints as negative zero.
-private fun money(value: BigDecimal): String {
+internal fun money(value: BigDecimal): String {
     val rounded = value.setScale(2, RoundingMode.HALF_UP)
     if (rounded.signum() == 0) return "$0" + if (value.stripTrailingZeros().scale() > 0) ".00" else ""
     val sign = if (rounded.signum() < 0) "-$" else "$"
@@ -125,7 +123,7 @@ private fun money(value: BigDecimal): String {
 
 // Exact decimal echo for inputs like the premium: no Double round-trip, so
 // 0.00001% and 999,999,999,999,999,999% both print as entered.
-private fun formatDecimal(value: BigDecimal): String {
+internal fun formatDecimal(value: BigDecimal): String {
     val stripped = value.stripTrailingZeros()
     val plain = stripped.toPlainString()
     val sign = if (plain.startsWith("-")) "-" else ""
