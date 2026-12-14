@@ -221,15 +221,19 @@ internal fun bidCurrentResult(): String {
     val current = grimBidRecords.current()
         ?: return "No /bid record yet this session. Run /bid sell=120 premium=25 first; " +
             "records are session-only until recovery is proven."
+    // The full recorded answer, ask and verdict included: the original
+    // local result is transient on screen, so this lookup is the only
+    // place the recorded decision can be inspected after a correction.
     val lines = mutableListOf(
-        "Current record #${current.id} · ${current.ceilingLabel} · " +
-            "${inputsLabel(current.inputs)} · calc v${current.calculationVersion}"
+        "Current record #${current.id} · ${renderBidRecord(current, null)} · " +
+            "calc v${current.calculationVersion}"
     )
     val retired = grimBidRecords.history().filter { it.status == BidRecordStatus.SUPERSEDED }
     if (retired.isNotEmpty()) {
         lines += "Superseded: " + retired.joinToString(" · ") {
+            val ask = it.inputs.ask?.let { a -> ", ask ${money(a)}" } ?: ""
             "~~${it.ceilingLabel}~~ (record #${it.id}, premium " +
-                "${fieldLabel("premium", it.inputs.premium)})"
+                "${fieldLabel("premium", it.inputs.premium)}$ask)"
         }
     }
     return lines.joinToString("\n")

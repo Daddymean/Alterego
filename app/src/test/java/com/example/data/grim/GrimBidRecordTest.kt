@@ -120,6 +120,17 @@ class GrimBidRecordTest {
         )
     }
 
+    @Test fun currentRecordPreservesAskAndVerdict() {
+        // Regression (Codex review, PR #21): /bid current dropped the ask
+        // and its BUY/PASS verdict, and the on-screen result is transient,
+        // so the recorded decision could not be inspected afterwards.
+        grimLocalCommand("/bid sell=120 fees=18 ship=12 profit=30 premium=25 ask=50")
+        val current = grimLocalCommand("/bid current")!!
+        assertTrue(current.contains("PASS AT $50"))
+        assertTrue(current.contains("LIMIT $48"))
+        assertTrue(current.contains("projected profit $27.50"))
+    }
+
     @Test fun historyIsBoundedAndIdsAreNeverReused() {
         repeat(MAX_BID_RECORDS + 5) { i ->
             grimLocalCommand("/bid sell=${100 + i} premium=10")
