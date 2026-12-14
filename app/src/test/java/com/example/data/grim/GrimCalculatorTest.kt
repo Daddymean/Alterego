@@ -86,6 +86,46 @@ class GrimCalculatorTest {
         assertTrue(result.startsWith("PASS · no bid fits"))
     }
 
+    @Test fun dispatchAcceptsAnyWhitespaceAfterCommand() {
+        // Regression: a tab after /calc fell through to the model.
+        assertEquals("1+1 = 2", grimLocalCommand("/calc\t1+1"))
+        assertTrue(grimLocalCommand("/bid\tsell=120 premium=25")!!.startsWith("LIMIT"))
+    }
+
+    @Test fun calcTinyResultsAreNotDisplayedAsZero() {
+        // Regression: 1/100000 displayed as "= 0", and its negation as "-0".
+        assertTrue(grimLocalCommand("/calc 1/100000")!!.endsWith("= 1e-05"))
+        assertTrue(grimLocalCommand("/calc 0-1/100000")!!.endsWith("= -1e-05"))
+    }
+
+    @Test fun bidDisplaysLargeExactAmounts() {
+        // Regression: money routed through Double printed this limit as
+        // $1,000,000,000,000,000,000.00.
+        val result = grimLocalCommand("/bid sell=999999999999999999 premium=0")!!
+        assertTrue(result.contains("LIMIT $999,999,999,999,999,999"))
+        assertTrue(result.contains("sell $999,999,999,999,999,999"))
+    }
+
+    @Test fun bidEchoesPremiumExactly() {
+        assertTrue(grimLocalCommand("/bid sell=120 premium=0.00001")!!
+            .contains("premium 0.00001%"))
+        assertTrue(grimLocalCommand("/bid sell=120 premium=999999999999999999")!!
+            .contains("premium 999,999,999,999,999,999%"))
+    }
+
+    @Test fun bidRejectsPasteBombsWithUsage() {
+        // Regression: a megabyte of digits spent ~26s in BigDecimal parsing.
+        assertTrue(grimLocalCommand("/bid sell=" + "9".repeat(10_000) + " premium=25")!!
+            .startsWith("Use /bid"))
+        assertTrue(grimLocalCommand("/bid " + "sell=1 ".repeat(1_000))!!
+            .startsWith("Use /bid"))
+    }
+
+    @Test fun bidNeverPrintsNegativeZeroDollars() {
+        val result = grimLocalCommand("/bid sell=0.01 premium=25 ask=0.01")!!
+        assertTrue(result.contains("projected profit $0.00"))
+    }
+
     @Test fun otherCommandsAreLeftToExistingDispatch() {
         assertNull(grimLocalCommand("/help"))
         assertNull(grimLocalCommand("/memory"))

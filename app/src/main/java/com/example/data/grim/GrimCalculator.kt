@@ -19,6 +19,7 @@ private const val BID_USAGE =
         "sell and premium are required; nothing is guessed."
 
 private const val MAX_EXPRESSION_CHARS = 200
+private const val MAX_BID_CHARS = 500
 private const val MAX_DEPTH = 32
 
 /**
@@ -27,8 +28,11 @@ private const val MAX_DEPTH = 32
  */
 internal fun grimLocalCommand(input: String): String? {
     val text = input.trim()
-    val command = text.substringBefore(' ').lowercase(Locale.ROOT)
-    val args = text.substringAfter(' ', "").trim()
+    // Any whitespace separates command from args, not just a plain space:
+    // a tab after /calc must not fall through to the model.
+    val split = text.indexOfFirst { it.isWhitespace() }
+    val command = (if (split < 0) text else text.substring(0, split)).lowercase(Locale.ROOT)
+    val args = if (split < 0) "" else text.substring(split + 1).trim()
     return when (command) {
         "/calc" -> calcResult(args)
         "/bid" -> bidResult(args)
@@ -48,6 +52,10 @@ private fun calcResult(args: String): String {
 }
 
 private fun bidResult(args: String): String {
+    // Length cap first: a pasted megabyte of digits otherwise spends
+    // seconds inside BigDecimal parsing on the UI thread. The longest
+    // legitimate /bid line is well under this.
+    if (args.length > MAX_BID_CHARS) return BID_USAGE
     // Decimal, not Double: money boundaries must be exact. With doubles,
     // 33 / 1.1 is 29.999... and floors to a $29 limit when a $30 bid plus
     // its 10% premium fits a $33 budget exactly.
@@ -82,7 +90,7 @@ private fun bidResult(args: String): String {
         val ceiling = if (budget.signum() < 0) BigDecimal.ONE.negate()
             else budget.divide(premiumFactor, 0, RoundingMode.FLOOR)
         val inputs = "sell ${money(sell)} · fees ${money(fees)} · ship ${money(ship)} · " +
-            "profit ${money(profit)} · premium ${formatNumber(premium.toDouble())}%"
+            "profit ${money(profit)} · premium ${formatDecimal(premium)}%"
         if (ceiling.signum() < 0) {
             "PASS · no bid fits. $inputs leaves ${money(budget)} before premium."
         } else {
@@ -98,18 +106,52 @@ private fun bidResult(args: String): String {
     }
 }
 
-private fun money(value: BigDecimal): String = money(value.toDouble())
-private fun money(value: Double): String =
-    if (value == floor(value) && kotlin.math.abs(value) < 1e15) {
-        "$" + String.format(Locale.US, "%,.0f", value)
+// Exact decimal display: routing money through Double misprints large
+// values (999,999,999,999,999,999 came out as $1,000,000,000,000,000,000.00).
+// Whole dollars print without cents; anything else rounds to cents, and a
+// result that rounds to zero never prints as negative zero.
+private fun money(value: BigDecimal): String {
+    val rounded = value.setScale(2, RoundingMode.HALF_UP)
+    if (rounded.signum() == 0) return "$0" + if (value.stripTrailingZeros().scale() > 0) ".00" else ""
+    val sign = if (rounded.signum() < 0) "-$" else "$"
+    val magnitude = rounded.abs()
+    return sign + if (magnitude.stripTrailingZeros().scale() <= 0) {
+        groupDigits(magnitude.toBigInteger().toString())
     } else {
-        "$" + String.format(Locale.US, "%,.2f", value)
+        val plain = magnitude.toPlainString()
+        groupDigits(plain.substringBefore('.')) + "." + plain.substringAfter('.')
     }
+}
+
+// Exact decimal echo for inputs like the premium: no Double round-trip, so
+// 0.00001% and 999,999,999,999,999,999% both print as entered.
+private fun formatDecimal(value: BigDecimal): String {
+    val stripped = value.stripTrailingZeros()
+    val plain = stripped.toPlainString()
+    val sign = if (plain.startsWith("-")) "-" else ""
+    val unsigned = plain.removePrefix("-")
+    val fraction = unsigned.substringAfter('.', "")
+    return sign + groupDigits(unsigned.substringBefore('.')) +
+        if (fraction.isEmpty()) "" else ".$fraction"
+}
+
+private fun groupDigits(digits: String): String {
+    val sb = StringBuilder()
+    for ((index, c) in digits.withIndex()) {
+        if (index > 0 && (digits.length - index) % 3 == 0) sb.append(',')
+        sb.append(c)
+    }
+    return sb.toString()
+}
 
 private fun formatNumber(value: Double): String = when {
     value == 0.0 -> "0"
     value == floor(value) && kotlin.math.abs(value) < 1e15 ->
         String.format(Locale.US, "%,.0f", value)
+    // Tiny nonzero results must not display as 0 (or -0): 1/100000 is not 0.
+    kotlin.math.abs(value) < 0.00005 ->
+        String.format(Locale.US, "%.4e", value)
+            .replace(Regex("0+e"), "e").replace(".e", "e")
     else -> String.format(Locale.US, "%,.4f", value).trimEnd('0').trimEnd('.')
 }
 
