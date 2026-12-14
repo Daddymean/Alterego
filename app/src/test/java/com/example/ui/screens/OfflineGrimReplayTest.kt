@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -26,11 +27,11 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class OfflineGrimReplayTest {
     @get:Rule val compose = createComposeRule()
-    private val displayed = mutableListOf<List<GrimExchange>>()
+    private val historyWrites = mutableListOf<List<GrimExchange>>()
 
     private fun open(
         generate: suspend (String) -> String,
-        save: suspend (List<GrimExchange>) -> Unit = { displayed.add(it.toList()); Unit },
+        save: suspend (List<GrimExchange>) -> Unit = { historyWrites.add(it.toList()); Unit },
     ) {
         val engine = object : GrimEngine {
             override suspend fun status() = GrimModelStatus.READY
@@ -57,26 +58,33 @@ class OfflineGrimReplayTest {
     }
 
     @Test fun cancelledReplyFromScriptIsNotSavedOrShownThenCorrectedReplyIsCommittedOnce() {
+        val startedOld = CompletableDeferred<Unit>()
         val releaseOld = CompletableDeferred<Unit>()
         open(generate = {
             if (it == "Shipping is 12") withContext(NonCancellable) {
+                startedOld.complete(Unit)
                 releaseOld.await()
                 "$90"
             } else "$82"
         })
 
-        send("Shipping is 12")
-        awaitText("Cancel reply")
-        compose.onNodeWithText("Cancel reply").performClick()
-        releaseOld.complete(Unit)
+        try {
+            send("Shipping is 12")
+            compose.waitUntil(5_000) { startedOld.isCompleted }
+            awaitText("Cancel reply")
+            compose.onNodeWithText("Cancel reply").performClick()
+        } finally {
+            releaseOld.complete(Unit)
+        }
         compose.waitForIdle()
-        compose.runOnIdle { assertEquals(emptyList<List<GrimExchange>>(), displayed) }
+        compose.runOnIdle { assertEquals(emptyList<List<GrimExchange>>(), historyWrites) }
         compose.onNodeWithText("Grim: $90").assertDoesNotExist()
 
         send("Correction: shipping is 20")
         awaitText("Grim: $82")
+        compose.onAllNodesWithText("Grim: $82").assertCountEquals(1)
         compose.runOnIdle {
-            assertEquals(listOf(listOf(GrimExchange("Correction: shipping is 20", "$82"))), displayed)
+            assertEquals(listOf(listOf(GrimExchange("Correction: shipping is 20", "$82"))), historyWrites)
         }
         compose.onNodeWithText("Grim: $90").assertDoesNotExist()
     }
