@@ -123,9 +123,38 @@ class GrimRecoveryArchiveTest {
         val (archive, _) = export()
         val existing = listOf(GrimRecoveryRecord("note", "keep", "do not replace me"))
         val store = GrimInMemoryRecoveryStore()
-        store.replaceAll(existing)
+        assertTrue(store.installIfEmpty(existing))
         expectFailure { grimRestoreRecoveryArchive(archive, secret, store) }
         assertEquals(existing, store.records())
+    }
+
+    @Test fun writeDuringRestoreIsNeverReplaced() {
+        val (archive, _) = export()
+        val target = GrimInMemoryRecoveryStore()
+        val concurrent = listOf(GrimRecoveryRecord("note", "new", "arrived during restore"))
+        val racingStore = object : GrimRecoveryStore {
+            override fun records() = target.records()
+            override fun installIfEmpty(records: List<GrimRecoveryRecord>): Boolean {
+                // Deterministically put a writer between preflight and commit.
+                assertTrue(target.installIfEmpty(concurrent))
+                return target.installIfEmpty(records)
+            }
+        }
+        expectFailure { grimRestoreRecoveryArchive(archive, secret, racingStore) }
+        assertEquals(concurrent, target.records())
+    }
+
+    @Test fun snapshotsDoNotExposeTheInstalledList() {
+        val original = syntheticRecords()
+        val input = original.toMutableList()
+        val target = GrimInMemoryRecoveryStore()
+        assertTrue(target.installIfEmpty(input))
+        input.clear()
+        val snapshot = target.records()
+        assertTrue(snapshot !== target.records())
+        assertEquals(original, target.records())
+        assertTrue(!target.installIfEmpty(emptyList()))
+        assertEquals(original, target.records())
     }
 
     @Test fun shortSecretAndDuplicateRecordsAreRefusedAtExport() {

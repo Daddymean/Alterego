@@ -51,20 +51,26 @@ internal data class GrimRecoveryRecord(val kind: String, val key: String, val va
 internal data class GrimArchiveSummary(val recordCount: Int, val recordsSha256: String)
 
 /**
- * The restore target. Implementations must make [replaceAll] atomic: either
- * the whole record set lands or the previous contents remain.
+ * The restore target. [installIfEmpty] must check emptiness and install the
+ * complete record set in the same transaction. Return false without writing
+ * if another writer has populated the store during decryption.
  */
 internal interface GrimRecoveryStore {
     fun records(): List<GrimRecoveryRecord>
-    fun replaceAll(records: List<GrimRecoveryRecord>)
+    fun installIfEmpty(records: List<GrimRecoveryRecord>): Boolean
 }
 
 /** Clean-install stand-in used by the proof; swap is one assignment. */
 internal class GrimInMemoryRecoveryStore : GrimRecoveryStore {
     private var current: List<GrimRecoveryRecord> = emptyList()
-    override fun records(): List<GrimRecoveryRecord> = current
-    override fun replaceAll(records: List<GrimRecoveryRecord>) {
+    @Synchronized
+    override fun records(): List<GrimRecoveryRecord> = current.toList()
+
+    @Synchronized
+    override fun installIfEmpty(records: List<GrimRecoveryRecord>): Boolean {
+        if (current.isNotEmpty()) return false
         current = records.toList()
+        return true
     }
 }
 
@@ -152,8 +158,11 @@ internal fun grimRestoreRecoveryArchive(
         )
     }
     val records = decodeArchive(archive, secret)
-    store.replaceAll(records)
-    return summarize(records)
+    val summary = summarize(records)
+    if (!store.installIfEmpty(records)) {
+        throw GrimRecoveryException("Restore target changed. No records were replaced.")
+    }
+    return summary
 }
 
 private fun requireSecret(secret: CharArray) {
@@ -197,7 +206,7 @@ private fun encodeRecords(records: List<GrimRecoveryRecord>): ByteArray {
             validateRecord(record)
             if (!seen.add(record.kind to record.key)) {
                 throw GrimRecoveryException(
-                    "Duplicate record ${record.kind}/${record.key}."
+                    "Duplicate record."
                 )
             }
             val fields = listOf(record.kind, record.key, record.value)
