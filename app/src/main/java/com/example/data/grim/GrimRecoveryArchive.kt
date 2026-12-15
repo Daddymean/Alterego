@@ -73,6 +73,7 @@ private const val ARCHIVE_VERSION = 1
 private const val SALT_BYTES = 16
 private const val IV_BYTES = 12
 private const val GCM_TAG_BITS = 128
+private val ARCHIVE_HEADER_BYTES = ARCHIVE_MAGIC.length + 1 + Int.SIZE_BYTES + SALT_BYTES + IV_BYTES
 private const val KEY_BITS = 256
 
 // OWASP's current PBKDF2-HMAC-SHA256 guidance is 600,000 iterations. The
@@ -85,6 +86,7 @@ private const val MAX_ITERATIONS = 2_000_000
 
 private const val MIN_SECRET_LENGTH = 12
 private const val MAX_ARCHIVE_BYTES = 4 * 1024 * 1024
+private val MAX_PLAINTEXT_BYTES = MAX_ARCHIVE_BYTES - ARCHIVE_HEADER_BYTES - GCM_TAG_BITS / 8
 private const val MAX_RECORDS = 10_000
 private const val MAX_KIND_CHARS = 32
 private const val MAX_KEY_CHARS = 128
@@ -106,9 +108,6 @@ internal fun grimExportRecoveryArchive(
         throw GrimRecoveryException("Iteration count out of range.")
     }
     val plaintext = encodeRecords(records)
-    if (plaintext.size > MAX_ARCHIVE_BYTES) {
-        throw GrimRecoveryException("Records exceed one archive's size limit.")
-    }
     val random = SecureRandom()
     val salt = ByteArray(SALT_BYTES).also(random::nextBytes)
     val iv = ByteArray(IV_BYTES).also(random::nextBytes)
@@ -201,9 +200,14 @@ private fun encodeRecords(records: List<GrimRecoveryRecord>): ByteArray {
                     "Duplicate record ${record.kind}/${record.key}."
                 )
             }
-            writeField(record.kind)
-            writeField(record.key)
-            writeField(record.value)
+            val fields = listOf(record.kind, record.key, record.value)
+                .map { it.toByteArray(Charsets.UTF_8) }
+            val recordBytes = fields.sumOf { Int.SIZE_BYTES + it.size } + SHA256_BYTES
+            // Reserve the final aggregate digest before writing this record.
+            if (body.size() + recordBytes + SHA256_BYTES > MAX_PLAINTEXT_BYTES) {
+                throw GrimRecoveryException("Records exceed one archive's size limit.")
+            }
+            fields.forEach { writeField(it) }
             val hash = recordHash(record)
             hashes.add(hash)
             write(hash)
@@ -215,7 +219,7 @@ private fun encodeRecords(records: List<GrimRecoveryRecord>): ByteArray {
 }
 
 private fun decodeArchive(archive: ByteArray, secret: CharArray): List<GrimRecoveryRecord> {
-    val headerBytes = ARCHIVE_MAGIC.length + 1 + 4 + SALT_BYTES + IV_BYTES
+    val headerBytes = ARCHIVE_HEADER_BYTES
     if (archive.size <= headerBytes || archive.size > MAX_ARCHIVE_BYTES) {
         throw GrimRecoveryException("Archive size is not plausible.")
     }
@@ -305,8 +309,7 @@ private fun validateRecord(record: GrimRecoveryRecord) {
     }
 }
 
-private fun DataOutputStream.writeField(value: String) {
-    val bytes = value.toByteArray(Charsets.UTF_8)
+private fun DataOutputStream.writeField(bytes: ByteArray) {
     writeInt(bytes.size)
     write(bytes)
 }
