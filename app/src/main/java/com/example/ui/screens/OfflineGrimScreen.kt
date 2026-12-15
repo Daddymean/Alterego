@@ -46,6 +46,8 @@ import com.example.data.grim.GrimContextOverflow
 import com.example.data.grim.GrimReviewNeedsContext
 import com.example.data.grim.preferenceDraft
 import com.example.data.grim.GrimMemory
+import com.example.data.grim.GrimMemoryResult
+import com.example.data.grim.GrimRecall
 import com.example.data.grim.GrimCommand
 import com.example.data.grim.GrimEngine
 import com.example.data.grim.GrimExchange
@@ -69,6 +71,25 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
         GrimMemory(context.getSharedPreferences("grim_explicit_memory", Context.MODE_PRIVATE))
     }
     val engine = remember { createGrimEngine() }
+    val dependencies = remember(history, memory, engine) {
+        GrimScreenDependencies(engine, history::load, history::save, memory::recall, memory::execute)
+    }
+    OfflineGrimScreen(dependencies, onExit)
+}
+
+// The Android UI test supplies synthetic history, notes and inference here;
+// production and replay then use the same submit, cancel, save and display path.
+internal data class GrimScreenDependencies(
+    val engine: GrimEngine,
+    val loadHistory: suspend () -> List<GrimExchange>,
+    val saveHistory: suspend (List<GrimExchange>) -> Unit,
+    val recall: suspend (String) -> GrimRecall,
+    val runMemoryCommand: suspend (String) -> GrimMemoryResult,
+)
+
+@Composable
+internal fun OfflineGrimScreen(dependencies: GrimScreenDependencies, onExit: () -> Unit) {
+    val engine = dependencies.engine
     DisposableEffect(engine) { onDispose { runCatching { engine.close() } } }
     val scope = rememberCoroutineScope()
     var exchanges by remember { mutableStateOf(emptyList<GrimExchange>()) }
@@ -84,11 +105,11 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
     var message by remember { mutableStateOf("") }
     var modelStatus by remember { mutableStateOf(GrimModelStatus.CHECKING) }
 
-    LaunchedEffect(history, reload) {
+    LaunchedEffect(dependencies, reload) {
         readFailed = false
         message = ""
         val saved = try {
-            history.load()
+            dependencies.loadHistory()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -150,7 +171,7 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
                     committing = true
                     scope.launch {
                         try {
-                            history.save(emptyList())
+                            dependencies.saveHistory(emptyList())
                             exchanges = emptyList()
                             loaded = true
                             readFailed = false
@@ -280,7 +301,7 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
                     committing = true
                     scope.launch {
                         try {
-                            val result = memory.execute(prompt)
+                            val result = dependencies.runMemoryCommand(prompt)
                             message = result.message
                             draft = result.draft
                         } catch (e: CancellationException) {
@@ -305,7 +326,7 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
                 replyJob = scope.launch {
                     try {
                         val (reply, topics) = withTimeoutOrNull(if (review) 120_000L else 60_000L) {
-                            val notes = GrimPerformance.session.measure(GrimStep.MEMORY) { memory.recall(subject) }
+                            val notes = GrimPerformance.session.measure(GrimStep.MEMORY) { dependencies.recall(subject) }
                             engine.reply(exchanges, prompt, notes.json) to notes.topics
                         }
                             ?: run {
@@ -322,7 +343,7 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
                         }
                         committing = true
                         message = "Saving reply…"
-                        GrimPerformance.session.measure(GrimStep.SAVE) { history.save(updated) }
+                        GrimPerformance.session.measure(GrimStep.SAVE) { dependencies.saveHistory(updated) }
                         exchanges = updated
                         discarding = false
                         draft = ""
