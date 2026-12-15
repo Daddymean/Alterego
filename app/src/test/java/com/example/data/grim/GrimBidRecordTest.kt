@@ -16,6 +16,35 @@ class GrimBidRecordTest {
     private fun lot42(premium: String) =
         grimLocalCommand("/bid sell=120 fees=18 ship=12 profit=30 premium=$premium")!!
 
+    @Test fun unitMismatchNeverCreatesOrChangesABidRecord() {
+        val command = "/bid sell=$120 fees=$18 ship=20 profit=30 premium=25% ask=43"
+        for ((field, valid, invalid) in listOf(
+            Triple("sell", "$120", "120%"),
+            Triple("fees", "$18", "15%"),
+            Triple("ship", "20", "20%"),
+            Triple("profit", "30", "30%"),
+            Triple("ask", "43", "43%"),
+            Triple("premium", "25%", "$25"),
+        )) {
+            assertEquals(field, BID_USAGE, grimLocalCommand(
+                command.replace("$field=$valid", "$field=$invalid")
+            ))
+        }
+        assertTrue(grimBidRecords.history().isEmpty())
+
+        assertTrue(grimLocalCommand(command)!!.startsWith("PASS AT $43 · LIMIT $41"))
+        val before = grimBidRecords.current()
+        val history = grimBidRecords.history()
+        val display = grimLocalCommand("/bid current")
+        assertEquals(BID_USAGE, grimLocalCommand("/bid correct premium=15% fees=15%"))
+        assertEquals(BID_USAGE, grimLocalCommand("/bid correct premium=$25"))
+        assertEquals(before, grimBidRecords.current())
+        assertEquals(history, grimBidRecords.history())
+        assertEquals(display, grimLocalCommand("/bid current"))
+        assertTrue(display!!.contains("projected profit $28.25"))
+        assertTrue(grimLocalCommand("/bid correct premium=20%")!!.contains("premium corrected 25% → 20%"))
+    }
+
     @Test fun correctionSupersedesPriorCeilingEverywhere() {
         // $120 - $18 - $12 - $30 = $60 headroom; 15% premium -> LIMIT $52.
         val first = lot42("15")
