@@ -49,6 +49,7 @@ import com.example.data.grim.GrimMemory
 import com.example.data.grim.GrimMemoryResult
 import com.example.data.grim.GrimRecall
 import com.example.data.grim.GrimCommand
+import com.example.data.grim.GrimReplyGate
 import com.example.data.grim.GrimEngine
 import com.example.data.grim.GrimExchange
 import com.example.data.grim.GrimHistory
@@ -135,10 +136,17 @@ internal fun OfflineGrimScreen(dependencies: GrimScreenDependencies, onExit: () 
     }
 
     var modelJob by remember { mutableStateOf<Job?>(null) }
+    val gate = remember(dependencies) { GrimReplyGate() }
+    var pending by remember { mutableStateOf<GrimReplyGate.Ticket?>(null) }
     var replyJob by remember { mutableStateOf<Job?>(null) }
+    fun cancelReply() {
+        if (committing) return
+        pending?.let { gate.cancel(it) }
+        replyJob?.cancel()
+    }
     val leave = {
         modelJob?.cancel()
-        replyJob?.cancel()
+        cancelReply()
         onExit()
     }
     val exit: () -> Unit = {
@@ -231,7 +239,12 @@ internal fun OfflineGrimScreen(dependencies: GrimScreenDependencies, onExit: () 
             TextButton(onClick = { modelJob?.cancel() }) { Text("Stop waiting for model") }
         }
         if (!committing && busy && replyJob?.isActive == true) {
-            TextButton(onClick = { replyJob?.cancel(); message = "Reply cancelled. Your draft is still here." }) { Text("Cancel reply") }
+            TextButton(onClick = {
+                if (!committing) {
+                    cancelReply()
+                    message = "Reply cancelled. Your draft is still here."
+                }
+            }) { Text("Cancel reply") }
         }
         LazyColumn(
             state = list,
@@ -283,6 +296,7 @@ internal fun OfflineGrimScreen(dependencies: GrimScreenDependencies, onExit: () 
             enabled = !busy && loaded && draft.isNotBlank() &&
                 (local || modelStatus == GrimModelStatus.READY),
             onClick = send@{
+                if (busy || !loaded || draft.isBlank()) return@send
                 if (command != null) {
                     message = command.result(exchanges.size)
                     draft = ""
@@ -323,28 +337,36 @@ internal fun OfflineGrimScreen(dependencies: GrimScreenDependencies, onExit: () 
                 }
                 busy = true
                 message = if (review) "Reviewing and revising…" else "Grim is thinking…"
+                val ticket = gate.begin()
+                pending = ticket
+                val history = exchanges
                 replyJob = scope.launch {
                     try {
                         val (reply, topics) = withTimeoutOrNull(if (review) 120_000L else 60_000L) {
                             val notes = GrimPerformance.session.measure(GrimStep.MEMORY) { dependencies.recall(subject) }
-                            engine.reply(exchanges, prompt, notes.json) to notes.topics
+                            engine.reply(history, prompt, notes.json) to notes.topics
                         }
                             ?: run {
                                 message = "Grim timed out. Your draft is still here."
                                 return@launch
                             }
                         ensureActive()
-                        val updated = (exchanges + GrimExchange(prompt, reply, topics)).takeLast(GRIM_HISTORY_LIMIT)
-                        if (review && reply == exchanges.last().reply) {
+                        if (review && reply == history.last().reply) {
                             draft = ""
                             discarding = false
                             message = "Review found no change. " + GrimPerformance.session.report()
                             return@launch
                         }
-                        committing = true
-                        message = "Saving reply…"
-                        GrimPerformance.session.measure(GrimStep.SAVE) { dependencies.saveHistory(updated) }
-                        exchanges = updated
+                        val delivered = gate.deliver(
+                            ticket, GrimExchange(prompt, reply, topics), history,
+                            save = { updated ->
+                                committing = true
+                                message = "Saving reply…"
+                                GrimPerformance.session.measure(GrimStep.SAVE) { dependencies.saveHistory(updated) }
+                            },
+                            publish = { exchanges = it },
+                        )
+                        if (!delivered) return@launch
                         discarding = false
                         draft = ""
                         message = if (review) "Most elapsed time: ${GrimPerformance.session.slowest()}. Use /stats for details." else ""
@@ -361,8 +383,12 @@ internal fun OfflineGrimScreen(dependencies: GrimScreenDependencies, onExit: () 
                         else "No reply received. Your draft is still here. Try again."
                         if (!committing) modelStatus = engine.checkSafely()
                     } finally {
-                        committing = false
-                        busy = false
+                        gate.cancel(ticket)
+                        if (pending === ticket) {
+                            pending = null
+                            committing = false
+                            busy = false
+                        }
                     }
                 }
             },
