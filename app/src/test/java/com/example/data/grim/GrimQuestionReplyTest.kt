@@ -37,4 +37,46 @@ class GrimQuestionReplyTest {
             assertEquals(if (extra.isEmpty()) "Check the return window." else candidate, result)
         }
     }
+
+    @Test fun statementFollowUpDoesNotLoadSixTurnsForHistoricalQuestions() = runTest {
+        val history = object : AbstractList<GrimExchange>() {
+            override val size = 8
+            override fun get(index: Int): GrimExchange {
+                check(index >= size - 3) { "Unexpected access beyond the three context turns" }
+                return GrimExchange("Task $index", "Answer $index. Which option?")
+            }
+        }
+        val result = generateGrimReply(history, "Go deeper", performance = GrimPerformance()) {
+            "A new detail."
+        }
+        assertEquals("A new detail.", result)
+    }
+
+    @Test fun filteredEchoPreservesWordlessSpansAndChecksRepairAgainstAllSixTurns() = runTest {
+        val history = List(6) { index ->
+            val answer = when (index) {
+                0 -> "What is the deadline?"
+                3 -> "A detail. 価格は？ １２３? ÉTÉ?? 📦?"
+                else -> "Other answer $index."
+            }
+            GrimExchange("Task $index", answer)
+        }
+        val calls = mutableListOf<GrimStep>()
+        val result = generateGrimReply(history, "Go deeper", performance = GrimPerformance()) {
+            calls += it.step
+            if (it.step == GrimStep.GENERATE) "A detail. 📦?"
+            else "Check the label. What is the deadline?"
+        }
+        assertEquals(listOf(GrimStep.GENERATE, GrimStep.REPAIR), calls)
+        assertEquals("Check the label.", result)
+    }
+
+    @Test fun losingAWordlessSpanDoesNotMakeANewAnswerAnEcho() = runTest {
+        val history = listOf(GrimExchange("Task", "A detail. Why? 📦?"))
+        val result = generateGrimReply(history, "Go deeper", performance = GrimPerformance()) {
+            assertEquals(GrimStep.GENERATE, it.step)
+            "A detail."
+        }
+        assertEquals("A detail.", result)
+    }
 }

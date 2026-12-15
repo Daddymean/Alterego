@@ -23,7 +23,8 @@ call it. Run just the method above. The size-pruning regression in the full
 suite is expected to fail on the original implementation.
 
 Each invocation compares questions from three recent replies and a new
-candidate against six prior turns, matching the follow-up filter's work.
+candidate against six prior turns, matching the work before the history shortcut. This isolates the similarity
+rule. For current end-to-end follow-up filtering see the fixture below.
 The prior sets are built outside the timer. The first three lists match
 history. The new questions have at most four words in common out of six
 in the union. Every sample checks that exactly three lists match.
@@ -56,3 +57,49 @@ Allocated bytes are cumulative thread allocations. Retained heap, peak
 memory, app process CPU, AICore work and battery use were not measured.
 These numbers exclude model inference, prompt preparation, question span
 extraction and storage. Only the similarity test runs inside the timer.
+
+## Follow-up reply benchmark, December 15, 2026
+
+`GrimFollowUpBenchmarkTest` runs the real `generateGrimReply` with synthetic
+history and a fixed in-memory answer. Six earlier replies contain N questions
+each. The new reply is either a statement or a statement plus N new questions.
+Every iteration checks that the text survives without a repair.
+
+```sh
+GRIM_BENCHMARK=1 bash gradlew :app:testDebugUnitTest --rerun-tasks \
+  --tests 'com.example.data.grim.GrimFollowUpBenchmarkTest' --info
+```
+
+For the original version, copy just this new test into the same test package
+in a separate checkout of `b41b69e`. The Gradle version runs under Robolectric.
+The numbers below used standalone JUnit 4.13.2, OpenJDK 21.0.13, Kotlin 2.2.10,
+a 512 MiB maximum heap, JVM JSON and a stub Android process clock. The
+benchmark reads the host thread counters independently. Run each revision in
+three fresh JVMs. Each row reports the median of three medians, 51 samples
+per case after 200 warmups at N = 60 or 80 at smaller sizes. Times are
+microseconds per reply. Bytes are cumulative allocations on the calling thread.
+
+| N | New questions | Elapsed before | After | Thread CPU before | After | Bytes before | After |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0 | 9 | 8 | 9 | 8 | 12,952 | 12,944 |
+| 1 | 0 | 25 | 12 | 26 | 12 | 44,024 | 19,464 |
+| 1 | 1 | 25 | 24 | 25 | 24 | 47,536 | 41,408 |
+| 6 | 0 | 89 | 27 | 90 | 27 | 175,088 | 40,848 |
+| 6 | 6 | 107 | 82 | 107 | 82 | 193,952 | 157,464 |
+| 20 | 0 | 619 | 67 | 644 | 68 | 534,392 | 93,104 |
+| 20 | 20 | 679 | 414 | 682 | 416 | 597,240 | 475,744 |
+| 60 | 0 | 3,512 | 461 | 3,519 | 464 | 1,548,448 | 228,640 |
+| 60 | 60 | 4,447 | 1,895 | 4,452 | 1,900 | 1,717,576 | 1,353,200 |
+
+The last three answers used for echo detection are inside the six-turn
+question window. Their word-bearing questions necessarily match themselves.
+Filtering these answers directly avoids comparisons and can leave the history
+word sets unbuilt when the new reply has no questions. New or repaired
+questions still need the full policy.
+
+JVM warmup and scheduling matter. For the 60/60 case the three elapsed
+medians ranged from 4,220 to 5,314 microseconds before and 1,778 to 4,027
+after. A preliminary shorter warmup produced overlapping timings and a
+slower median in this case. Small differences such as 25 versus 24
+microseconds are inconclusive. Dense lists are stress tests. No device
+traffic, inference, storage, UI, retained heap or battery use is measured.
