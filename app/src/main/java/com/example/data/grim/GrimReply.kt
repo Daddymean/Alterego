@@ -11,12 +11,21 @@ private val word = Regex("""[\p{L}\p{N}]+""")
 private fun words(text: String): Set<String> =
     word.findAll(text.lowercase(Locale.ROOT)).map { it.value }.toSet()
 
-private fun isRepeated(candidate: String, prior: List<Set<String>>): Boolean {
+private const val QUESTION_SIMILARITY_THRESHOLD = 0.70
+
+internal fun isRepeated(candidate: String, prior: List<Set<String>>): Boolean {
     val current = words(candidate)
     if (current.isEmpty()) return false
     return prior.any { older ->
-        current == older || (minOf(current.size, older.size) >= 4 &&
-            (current intersect older).size.toDouble() / (current union older).size >= 0.70)
+        val smaller = if (current.size <= older.size) current else older
+        val larger = if (current.size <= older.size) older else current
+        if (smaller.size < 4) return@any current == older
+
+        // Even a complete subset cannot exceed this Jaccard score.
+        if (smaller.size.toDouble() / larger.size < QUESTION_SIMILARITY_THRESHOLD) return@any false
+        val shared = smaller.count { it in larger }
+        val unionSize = current.size + older.size - shared
+        shared.toDouble() / unionSize >= QUESTION_SIMILARITY_THRESHOLD
     }
 }
 
