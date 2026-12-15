@@ -35,6 +35,24 @@ class GrimRecoveryArchiveTest {
         }
     }
 
+    private fun archiveBoundary(lastLength: Int): List<GrimRecoveryRecord> = List(64) { index ->
+        GrimRecoveryRecord("n", index.toString().padStart(2, '0'),
+            "x".repeat(if (index == 63) lastLength else 65_536))
+    }
+
+    @Test fun exactlyFourMiBOfSealedArchiveRoundTrips() {
+        val records = archiveBoundary(62_435)
+        val (archive, summary) = export(records)
+        assertEquals(4 * 1024 * 1024, archive.size)
+        val store = GrimInMemoryRecoveryStore()
+        assertEquals(summary, grimRestoreRecoveryArchive(archive, secret, store))
+        assertEquals(records, store.records())
+    }
+
+    @Test fun exportRejectsAnArchiveOneByteAboveTheRestoreLimit() {
+        expectFailure { export(archiveBoundary(62_436)) }
+    }
+
     @Test fun roundTripRestoresCountsAndHashes() {
         val records = syntheticRecords()
         val (archive, exportSummary) = export(records)
