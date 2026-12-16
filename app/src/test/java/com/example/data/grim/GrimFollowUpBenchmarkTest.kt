@@ -24,7 +24,12 @@ class GrimFollowUpBenchmarkTest {
             for (n in listOf(60, 20, 6, 1, 0)) {
                 fun questions(turn: Int) = (1..n).joinToString(" ") { "Can lot$turn item$it sell locally?" }
                 val history = List(6) { GrimExchange("Task $it", "Answer $it. " + questions(it)) }
-                val replies = listOf("Check the label.", "Check the label. " + questions(7)).take(if (n == 0) 1 else 2)
+                val replies = buildList {
+                    add("Check the label.")
+                    if (n > 0) add("Check the label. " + questions(7))
+                    // Isolate preparation of prior words with just one fresh question.
+                    if (n > 1) add("Check the label. Was the café open in 東京 in ２０２４?")
+                }
                 for (reply in replies) {
                     val performance = GrimPerformance()
                     suspend fun turn() = generateGrimReply(history, "Go deeper", performance = performance) {

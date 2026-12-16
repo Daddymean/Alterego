@@ -45,7 +45,33 @@ class GrimSimilarityTest {
         assertFalse(isRepeated("word1 word2 word3 word4?", listOf(tooLarge)))
     }
 
-    // Synthetic follow-up: three recent replies and the new answer against six prior turns.
+    @Test fun wordMatchingKeepsUnicodeCaseNumbersAndDistinctTokens() {
+        // Short sets require equality, so both extra and missing tokens fail.
+        assertTrue(isRepeated("CAFÉ café, 東京 / ２０２４?", listOf(setOf("café", "東京", "２０２４"))))
+        assertTrue(isRepeated("İ! Ⅷ — 𐐀?", listOf(setOf("i", "ⅷ", "𐐨"))))
+        assertFalse(isRepeated("📦 … ?", listOf(emptySet())))
+        assertFalse(isRepeated("lot-42?", listOf(setOf("lot42"))))
+    }
+
+    @Test fun mixedQuestionsAgreeWithOriginalWordExtraction() {
+        val original = Regex("""[\p{L}\p{N}]+""")
+        val random = Random(804)
+        val parts = listOf("A", "a", "Ω", "İ", "例", "𐐀", "ß", "é", "Ⅷ", "20", "３", "٢",
+            " ", "_", "-", "?", "📦", "\u0301", "\u200D", "\n")
+        repeat(1000) {
+            val text = buildString { repeat(random.nextInt(32)) { append(parts.random(random)) } }
+            val expected = original.findAll(text.lowercase(java.util.Locale.ROOT)).map { it.value }.toSet()
+            assertEquals(expected.isNotEmpty(), isRepeated(text, listOf(expected)))
+            // Compare just below and above the original similarity boundary.
+            for (extra in 1..3) {
+                val older = expected + (1..extra).map { "extra$it" }
+                val matches = expected.size >= 4 && expected.size.toDouble() / older.size >= 0.70
+                assertEquals(matches, isRepeated(text, listOf(older)))
+            }
+        }
+    }
+
+    // Legacy four-list workload for comparison with the original benchmark.
     @Test fun benchmarkQuestionSimilarity() {
         assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
         val clock = ManagementFactory.getThreadMXBean()

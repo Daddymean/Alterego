@@ -103,3 +103,44 @@ after. A preliminary shorter warmup produced overlapping timings and a
 slower median in this case. Small differences such as 25 versus 24
 microseconds are inconclusive. Dense lists are stress tests. No device
 traffic, inference, storage, UI, retained heap or battery use is measured.
+
+## Question word extraction, December 16, 2026
+
+Run the follow-up command above on this revision and on `2cbea87` with the
+updated `GrimFollowUpBenchmarkTest.kt` copied into the same test package.
+Use the same JDK and heap settings for both. The added case asks one new
+mixed-script question after each of six turns containing N questions.
+This exercises history preparation without also adding N fresh comparisons.
+
+A separate probe on the parent revision found that at N = 6, extracting
+word sets accounted for 81,264 of the 96,888 bytes allocated while preparing
+history. The full new-question comparison becomes CPU-heavy at N = 60.
+This change targets the word extraction used on both sides. It runs one
+local matcher per question against the same lowercased text and collects
+distinct tokens in encounter order. The regex, six-turn window, similarity
+threshold and retry rules are unchanged.
+
+The table compares medians of five fresh JVM medians per revision, alternating
+the execution order. It uses the same standalone setup and 51 samples per case
+as the December 15 experiment. Each row measures a scripted generateGrimReply
+call. Elapsed and calling-thread CPU times are in microseconds. The last two
+columns show cumulative bytes allocated on that thread.
+
+| N | New questions | Elapsed before | After | CPU before | After | Bytes before | After |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 40 | 21 | 40 | 22 | 41,440 | 31,896 |
+| 6 | 0 | 27 | 28 | 27 | 28 | 40,920 | 41,928 |
+| 6 | 1 | 71 | 62 | 72 | 62 | 145,048 | 93,392 |
+| 6 | 6 | 84 | 73 | 84 | 74 | 157,560 | 99,992 |
+| 20 | 1 | 228 | 163 | 229 | 163 | 421,360 | 255,464 |
+| 20 | 20 | 377 | 311 | 378 | 313 | 475,840 | 285,552 |
+| 60 | 1 | 698 | 587 | 701 | 589 | 1,198,272 | 691,960 |
+| 60 | 60 | 2,886 | 1,396 | 2,926 | 1,393 | 2,046,320 | 765,056 |
+
+At 60/60 the five elapsed medians ranged from 1,801 to 3,013 µs before
+and 1,332 to 1,470 µs after. At 6/1 the ranges overlapped (67–129 and
+61–127 µs). Statement-only replies bypass this code and the small changes
+in that control illustrate JVM variability. JIT decisions and run order
+can also change allocation counts across experiments. Compare within a
+single experiment. These results do not establish real device latency,
+retained or peak memory, battery use or inference performance.

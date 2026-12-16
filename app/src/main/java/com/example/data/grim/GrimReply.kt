@@ -8,8 +8,14 @@ import kotlinx.coroutines.CancellationException
 internal val grimQuestionSpan = Regex("""(?:\A|(?<=[.!?\r\n]))[^.!?\r\n]++[?]+""")
 private val word = Regex("""[\p{L}\p{N}]+""")
 
-private fun words(text: String): Set<String> =
-    word.findAll(text.lowercase(Locale.ROOT)).map { it.value }.toSet()
+private fun words(text: String): Set<String> {
+    // Reuse a single matcher for all words in this question. Keep it local
+    // so no message text survives the call through a cached matcher.
+    val matcher = word.toPattern().matcher(text.lowercase(Locale.ROOT))
+    val tokens = linkedSetOf<String>()
+    while (matcher.find()) tokens.add(matcher.group())
+    return tokens
+}
 
 // Only for replies from the last three turns, all included in the six-turn
 // question window. Each span matches itself unless words() would be empty.
