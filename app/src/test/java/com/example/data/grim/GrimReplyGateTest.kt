@@ -31,6 +31,28 @@ class GrimReplyGateTest {
         assertEquals(listOf("save $82", "publish $82"), events)
     }
 
+    @Test fun newerTicketRetiresLateReplyEvenWithoutExplicitCancellation() = runBlocking {
+        val first = gate.begin()
+        val oldStarted = CompletableDeferred<Unit>()
+        val finishOld = CompletableDeferred<Unit>()
+        val late = async {
+            oldStarted.complete(Unit)
+            finishOld.await()
+            send(first, old)
+        }
+        try {
+            oldStarted.await()
+            val second = gate.begin()
+            assertTrue(send(second, current))
+            finishOld.complete(Unit)
+            assertFalse(late.await())
+            assertFalse(send(second, current))
+            assertEquals(listOf("save $82", "publish $82"), events)
+        } finally {
+            finishOld.complete(Unit)
+        }
+    }
+
     @Test fun cancellationAndOtherScreensCannotConsumeTheCurrentTicket() = runBlocking {
         val ticket = gate.begin()
         assertFalse(send(GrimReplyGate().begin(), old))
