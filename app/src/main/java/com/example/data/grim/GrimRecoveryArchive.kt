@@ -4,9 +4,15 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 import java.security.NoSuchAlgorithmException
 import java.security.SecureRandom
+import java.text.Normalizer
+import java.util.Arrays
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
@@ -29,13 +35,17 @@ import javax.crypto.spec.SecretKeySpec
 // authenticated encryption, PBKDF2-HMAC-SHA256 to derive the key from the
 // recovery secret. PBKDF2WithHmacSHA256 exists on Android API 26+; on older
 // devices this fails closed with a clear error rather than falling back to a
-// weaker derivation.
+// weaker derivation. The secret is normalized to Unicode NFC before the KDF
+// so a composed and a decomposed spelling of the same secret interoperate.
+// The caller's char array is never modified; the normalized copy is wiped
+// after the key spec is created. A blank secret is refused.
 //
-// Failure contract: a wrong secret, an altered or truncated archive, an
-// unknown version, or a non-empty target store all fail WITHOUT replacing
-// existing data. Restore decrypts, parses, and hash-verifies the whole
-// archive in memory before the store is touched, and the store swap is a
-// single assignment, so there is no half-restored state.
+// Failure contract: a wrong secret, a blank secret, an altered or truncated
+// archive, an unknown version, text that is not well-formed Unicode, or a
+// non-empty target store all fail WITHOUT replacing existing data. Restore
+// decrypts, parses, and hash-verifies the whole archive in memory before the
+// store is touched, and the store swap is a single assignment, so there is
+// no half-restored state.
 
 internal class GrimRecoveryException(message: String) : Exception(message)
 
@@ -101,8 +111,9 @@ private const val SHA256_BYTES = 32
 
 /**
  * Seals [records] into an archive only [secret] can open. The secret is a
- * separate offline recovery secret, never stored by Grim. Returns the
- * archive bytes and the summary a restore must reproduce.
+ * separate offline recovery secret, never stored by Grim, and this function
+ * does not modify [secret]. Returns the archive bytes and the summary a
+ * restore must reproduce.
  */
 internal fun grimExportRecoveryArchive(
     records: List<GrimRecoveryRecord>,
@@ -144,7 +155,7 @@ internal fun grimExportRecoveryArchive(
  * Restores [archive] into [store], which must be empty (clean install).
  * Everything is decrypted and verified before the store changes; any
  * failure leaves the store exactly as it was. Returns the summary of what
- * landed, to compare against the export summary.
+ * landed, to compare against the export summary. Does not modify [secret].
  */
 internal fun grimRestoreRecoveryArchive(
     archive: ByteArray,
@@ -166,15 +177,30 @@ internal fun grimRestoreRecoveryArchive(
 }
 
 private fun requireSecret(secret: CharArray) {
-    if (secret.size < MIN_SECRET_LENGTH) {
-        throw GrimRecoveryException(
-            "Recovery secret must be at least $MIN_SECRET_LENGTH characters."
-        )
+    val normalized = normalizedSecret(secret)
+    try {
+        if (normalized.size < MIN_SECRET_LENGTH) {
+            throw GrimRecoveryException(
+                "Recovery secret must be at least $MIN_SECRET_LENGTH characters."
+            )
+        }
+        if (normalized.all { it.isWhitespace() }) {
+            throw GrimRecoveryException("Recovery secret must not be blank.")
+        }
+    } finally {
+        wipe(normalized)
     }
 }
 
 private fun deriveKey(secret: CharArray, salt: ByteArray, iterations: Int): SecretKeySpec {
-    val spec = PBEKeySpec(secret, salt, iterations, KEY_BITS)
+    val normalized = normalizedSecret(secret)
+    val spec = try {
+        PBEKeySpec(normalized, salt, iterations, KEY_BITS)
+    } finally {
+        // The spec clones the password. Wipe this copy immediately; the
+        // caller's array is a different object and stays intact.
+        wipe(normalized)
+    }
     try {
         val factory = try {
             SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
@@ -189,10 +215,20 @@ private fun deriveKey(secret: CharArray, salt: ByteArray, iterations: Int): Secr
     }
 }
 
+private fun normalizedSecret(secret: CharArray): CharArray =
+    Normalizer.normalize(String(secret), Normalizer.Form.NFC).toCharArray()
+
+private fun wipe(chars: CharArray) {
+    Arrays.fill(chars, '\u0000')
+}
+
 // Plaintext layout: record count, then per record the kind/key/value as
-// length-prefixed UTF-8 followed by that record's SHA-256, then the SHA-256
-// of all record hashes. Counts and hashes are compared after restore, per
-// the roadmap, on top of GCM's own authentication.
+// length-prefixed strict UTF-8 followed by that record's SHA-256, then the
+// SHA-256 of all record hashes. Each record hash is the record index plus
+// the three fields as length-prefixed UTF-8, so a NUL inside a field cannot
+// slide into the next field and still match. Unpaired surrogates are
+// rejected instead of being stored or hashed as '?'. Counts and hashes are
+// compared after restore, per the roadmap, on top of GCM's own authentication.
 private fun encodeRecords(records: List<GrimRecoveryRecord>): ByteArray {
     if (records.size > MAX_RECORDS) {
         throw GrimRecoveryException("Too many records for one archive.")
@@ -202,22 +238,21 @@ private fun encodeRecords(records: List<GrimRecoveryRecord>): ByteArray {
     val body = ByteArrayOutputStream()
     DataOutputStream(body).apply {
         writeInt(records.size)
-        for (record in records) {
+        for ((index, record) in records.withIndex()) {
             validateRecord(record)
             if (!seen.add(record.kind to record.key)) {
                 throw GrimRecoveryException(
                     "Duplicate record."
                 )
             }
-            val fields = listOf(record.kind, record.key, record.value)
-                .map { it.toByteArray(Charsets.UTF_8) }
+            val fields = listOf(record.kind, record.key, record.value).map { it.toStrictUtf8() }
             val recordBytes = fields.sumOf { Int.SIZE_BYTES + it.size } + SHA256_BYTES
             // Reserve the final aggregate digest before writing this record.
             if (body.size() + recordBytes + SHA256_BYTES > MAX_PLAINTEXT_BYTES) {
                 throw GrimRecoveryException("Records exceed one archive's size limit.")
             }
             fields.forEach { writeField(it) }
-            val hash = recordHash(record)
+            val hash = recordHash(record, index)
             hashes.add(hash)
             write(hash)
         }
@@ -276,7 +311,7 @@ private fun decodeRecords(plaintext: ByteArray): List<GrimRecoveryRecord> {
         val records = ArrayList<GrimRecoveryRecord>(count)
         val hashes = ArrayList<ByteArray>(count)
         val seen = HashSet<Pair<String, String>>()
-        repeat(count) {
+        repeat(count) { index ->
             val record = GrimRecoveryRecord(
                 kind = input.readField(MAX_KIND_CHARS),
                 key = input.readField(MAX_KEY_CHARS),
@@ -287,7 +322,7 @@ private fun decodeRecords(plaintext: ByteArray): List<GrimRecoveryRecord> {
                 throw GrimRecoveryException("Archive holds a duplicate record.")
             }
             val storedHash = ByteArray(SHA256_BYTES).also(input::readFully)
-            if (!MessageDigest.isEqual(storedHash, recordHash(record))) {
+            if (!MessageDigest.isEqual(storedHash, recordHash(record, index))) {
                 throw GrimRecoveryException("Archive record hash mismatch.")
             }
             records.add(record)
@@ -316,6 +351,9 @@ private fun validateRecord(record: GrimRecoveryRecord) {
     ) {
         throw GrimRecoveryException("Record field out of bounds.")
     }
+    requireWellFormedUnicode(record.kind)
+    requireWellFormedUnicode(record.key)
+    requireWellFormedUnicode(record.value)
 }
 
 private fun DataOutputStream.writeField(bytes: ByteArray) {
@@ -325,27 +363,38 @@ private fun DataOutputStream.writeField(bytes: ByteArray) {
 
 private fun DataInputStream.readField(maxChars: Int): String {
     val length = readInt()
-    // UTF-8 uses at most 3 bytes per BMP char here; cap before allocating so
-    // a hostile length cannot force a huge allocation.
+    // Well-formed UTF-8 is at most 3 bytes per UTF-16 code unit. Cap before
+    // allocating so a hostile length cannot force a huge allocation.
     if (length < 0 || length > maxChars * 3 || length > available()) {
         throw GrimRecoveryException("Archive field length out of bounds.")
     }
     val bytes = ByteArray(length).also(::readFully)
-    val value = String(bytes, Charsets.UTF_8)
+    val value = bytes.toStrictUtf8String()
     if (value.length > maxChars) {
         throw GrimRecoveryException("Archive field out of bounds.")
     }
     return value
 }
 
-private fun recordHash(record: GrimRecoveryRecord): ByteArray {
+// Index plus length-prefixed strict UTF-8. A NUL separator is ambiguous
+// because fields may contain NUL; hashing the replaced form of an unpaired
+// surrogate would let altered text pass the summary check.
+private fun recordHash(record: GrimRecoveryRecord, index: Int): ByteArray {
     val digest = MessageDigest.getInstance("SHA-256")
-    digest.update(record.kind.toByteArray(Charsets.UTF_8))
-    digest.update(0)
-    digest.update(record.key.toByteArray(Charsets.UTF_8))
-    digest.update(0)
-    digest.update(record.value.toByteArray(Charsets.UTF_8))
+    updateBeInt(digest, index)
+    for (field in listOf(record.kind, record.key, record.value)) {
+        val bytes = field.toStrictUtf8()
+        updateBeInt(digest, bytes.size)
+        digest.update(bytes)
+    }
     return digest.digest()
+}
+
+private fun updateBeInt(digest: MessageDigest, value: Int) {
+    digest.update((value ushr 24).toByte())
+    digest.update((value ushr 16).toByte())
+    digest.update((value ushr 8).toByte())
+    digest.update(value.toByte())
 }
 
 private fun totalHash(hashes: List<ByteArray>): ByteArray {
@@ -357,6 +406,65 @@ private fun totalHash(hashes: List<ByteArray>): ByteArray {
 private fun summarize(records: List<GrimRecoveryRecord>): GrimArchiveSummary =
     GrimArchiveSummary(
         recordCount = records.size,
-        recordsSha256 = totalHash(records.map(::recordHash))
+        recordsSha256 = totalHash(records.mapIndexed { index, record -> recordHash(record, index) })
             .joinToString("") { "%02x".format(it) }
     )
+
+private fun requireWellFormedUnicode(text: String) {
+    var index = 0
+    while (index < text.length) {
+        val c = text[index]
+        if (c.isHighSurrogate()) {
+            val next = index + 1
+            if (next >= text.length || !text[next].isLowSurrogate()) {
+                throw GrimRecoveryException("Record text contains an unpaired surrogate.")
+            }
+            index += 2
+        } else if (c.isLowSurrogate()) {
+            throw GrimRecoveryException("Record text contains an unpaired surrogate.")
+        } else {
+            index++
+        }
+    }
+}
+
+private fun String.toStrictUtf8(): ByteArray {
+    requireWellFormedUnicode(this)
+    val bytes = encodeUtf8(this)
+    if (decodeUtf8(bytes) != this) {
+        throw GrimRecoveryException("Record text is not valid Unicode.")
+    }
+    return bytes
+}
+
+private fun ByteArray.toStrictUtf8String(): String {
+    val value = decodeUtf8(this)
+    requireWellFormedUnicode(value)
+    return value
+}
+
+private fun encodeUtf8(text: String): ByteArray {
+    try {
+        val encoded = Charsets.UTF_8.newEncoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .encode(CharBuffer.wrap(text))
+        val bytes = ByteArray(encoded.remaining())
+        encoded.get(bytes)
+        return bytes
+    } catch (e: CharacterCodingException) {
+        throw GrimRecoveryException("Record text is not valid Unicode.")
+    }
+}
+
+private fun decodeUtf8(bytes: ByteArray): String {
+    try {
+        return Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes))
+            .toString()
+    } catch (e: CharacterCodingException) {
+        throw GrimRecoveryException("Archive text is not valid Unicode.")
+    }
+}
