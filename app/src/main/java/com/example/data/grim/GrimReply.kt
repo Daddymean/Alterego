@@ -38,6 +38,9 @@ internal fun isRepeated(candidate: String, prior: List<Set<String>>): Boolean {
 
         // Even a complete subset cannot exceed this Jaccard score.
         if (smaller.size.toDouble() / larger.size < QUESTION_SIMILARITY_THRESHOLD) return@any false
+        // With at most five distinct words, one miss caps the score at
+        // 4/6, below 0.70. Full containment passes the size check above.
+        if (smaller.size <= 5) return@any smaller.all { it in larger }
         val shared = smaller.count { it in larger }
         val unionSize = current.size + older.size - shared
         shared.toDouble() / unionSize >= QUESTION_SIMILARITY_THRESHOLD

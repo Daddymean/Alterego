@@ -28,8 +28,9 @@ rule. For current end-to-end follow-up filtering see the fixture below.
 The prior sets are built outside the timer. The first three lists match
 history. The new questions have at most four words in common out of six
 in the union. Every sample checks that exactly three lists match.
-There are 35 warmups at 60 questions per turn, then 75 at each smaller
-size. The reported median covers 11 timed fixture invocations per size.
+The December 14 run used 35 warmups at 60 questions per turn and 75 at
+each smaller size, taking the median of 11 samples. The December 17
+extension below uses more warmups and samples.
 No device, chat, network access or model call is needed by the fixture.
 
 ## Host results on December 14, 2026
@@ -144,3 +145,57 @@ in that control illustrate JVM variability. JIT decisions and run order
 can also change allocation counts across experiments. Compare within a
 single experiment. These results do not establish real device latency,
 retained or peak memory, battery use or inference performance.
+
+## Small word sets, December 17, 2026
+
+The six-turn question filter in `isRepeated` accounted for the largest
+measured CPU cost in the dense scripted follow-up. A separate host probe
+measured about 0.93 ms of thread CPU for comparing 60 new questions to 360
+earlier ones and 0.40 ms for extracting and preparing that history.
+
+When the smaller set has four or five distinct words, missing even one
+means the overlap is at most four and the union contains at least two
+more words than the overlap. The score therefore cannot exceed 4/6.
+After the existing size check, full containment is necessary and sufficient
+for the 0.70 threshold. For six words a single miss can score 5/7, so the
+general rule still applies. One to three words still require exact equality.
+
+### Reproduce
+
+Run the two Gradle commands above separately on this revision and on
+`c5253c3` with the updated `GrimSimilarityTest.kt` copied over. Select only
+the benchmark method on that earlier revision. The new regression that
+counts membership checks fails there as expected.
+
+The similarity benchmark keeps the original four-list fixture as `legacy`.
+Two more fixtures use identical five-word sets and put a missing word
+first (`early`) or last (`late`). The `general` fixture uses six words per set
+with four in common. These three fixtures check N new questions against
+6 × N prior sets and expect zero matches. Each size has 31 samples after
+150 warmups at N = 60 or 75 at smaller sizes.
+
+### Results
+
+Median of five fresh JVM medians per revision, with execution order varied.
+Same standalone JDK 21 setup and 512 MiB heap as above. The full scripted
+follow-up uses 51 samples per case, a fixed reply, JVM JSON and a stub
+Android process clock. Times are microseconds per invocation. Bytes are
+cumulative calling-thread allocations.
+
+| Fixture | N | Elapsed before | After | Thread CPU before | After | Bytes before | After |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full reply, N fresh questions | 1 | 21 | 25 | 22 | 25 | 31,704 | 31,896 |
+| Full reply, N fresh questions | 6 | 72 | 66 | 73 | 67 | 99,992 | 99,992 |
+| Full reply, N fresh questions | 20 | 305 | 227 | 306 | 227 | 285,552 | 285,552 |
+| Full reply, N fresh questions | 60 | 1,347 | 804 | 1,350 | 806 | 764,096 | 782,992 |
+| Legacy comparison | 60 | 3,526 | 1,143 | 3,532 | 1,145 | 216,992 | 193,952 |
+| Early miss | 60 | 1,043 | 217 | 1,005 | 218 | 49,952 | 44,192 |
+| Late miss | 60 | 1,030 | 878 | 1,033 | 889 | 49,952 | 44,192 |
+| General | 60 | 1,042 | 939 | 1,045 | 940 | 55,200 | 49,472 |
+
+The full 60-question elapsed medians ranged from 1,276 to 1,603 µs before
+and 793 to 1,501 µs after. Late misses save little work. At N = 20 the
+isolated late-miss median rose from 100 to 129 µs. Small-case changes can
+be lost in host timing variation. The dense full reply allocated about
+2.5% more bytes. This is a CPU optimization, with no claim about retained
+heap, typical device latency, external inference CPU or battery use.

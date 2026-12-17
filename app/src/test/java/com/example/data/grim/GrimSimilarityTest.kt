@@ -71,7 +71,35 @@ class GrimSimilarityTest {
         }
     }
 
-    // Legacy four-list workload for comparison with the original benchmark.
+    @Test fun stopsWhenOneMissingWordRulesOutAMatch() {
+        val tokens = setOf("a", "b", "c", "d", "e")
+        var probes = 0
+        val counted = object : AbstractSet<String>() {
+            override val size get() = tokens.size
+            override fun iterator() = tokens.iterator()
+            override fun contains(element: String): Boolean {
+                probes++
+                return element in tokens
+            }
+        }
+        assertFalse(isRepeated("x b c d e?", listOf(counted)))
+        assertEquals(1, probes)
+        assertTrue(isRepeated("x b c d e?", listOf(counted, setOf("x", "b", "c", "d", "e", "f"))))
+    }
+
+    @Test fun agreesWithOriginalAcrossAllSmallOverlapSizes() {
+        for (a in 4..24) {
+            val candidate = (1..a).joinToString(" ") { "t$it" }
+            for (b in 4..24) {
+                for (shared in 0..minOf(a, b)) {
+                    val older = (1..b).map { if (it <= shared) "t$it" else "other$it" }.toSet()
+                    val expected = shared.toDouble() / (a + b - shared) >= 0.70
+                    assertEquals("a=$a b=$b shared=$shared", expected, isRepeated(candidate, listOf(older)))
+                }
+            }
+        }
+    }
+
     @Test fun benchmarkQuestionSimilarity() {
         assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
         val clock = ManagementFactory.getThreadMXBean()
@@ -80,17 +108,12 @@ class GrimSimilarityTest {
             ?.takeIf { it.isThreadAllocatedMemorySupported && it.isThreadAllocatedMemoryEnabled }
         fun bytes() = memory?.currentThreadAllocatedBytes ?: 0L
         fun cpu() = if (hasCpu) clock.currentThreadCpuTime else 0L
-        for (n in listOf(60, 20, 6, 1)) {
-            fun questions(turn: Int) = (1..n).map { "Can lot$turn item$it sell locally?" }
-            val prior = (0..5).flatMap { turn ->
-                (1..n).map { setOf("can", "lot$turn", "item$it", "sell", "locally") }
-            }
-            val candidates = listOf(3, 4, 5, 7).flatMap { questions(it) }
+        fun measure(label: String, n: Int, expected: Int, candidates: List<String>, prior: List<Set<String>>) {
             fun runFixture() = candidates.count { isRepeated(it, prior) }
-            repeat(if (n == 60) 35 else 75) { check(runFixture() == 3 * n) }
-            val elapsed = LongArray(11)
-            val threadCpu = LongArray(11)
-            val allocated = LongArray(11)
+            repeat(if (n == 60) 150 else 75) { check(runFixture() == expected) }
+            val elapsed = LongArray(31)
+            val threadCpu = LongArray(31)
+            val allocated = LongArray(31)
             for (i in elapsed.indices) {
                 val startBytes = bytes()
                 val before = cpu()
@@ -99,12 +122,28 @@ class GrimSimilarityTest {
                 elapsed[i] = System.nanoTime() - start
                 threadCpu[i] = cpu() - before
                 allocated[i] = bytes() - startBytes
-                assertEquals(3 * n, matches)
+                assertEquals(expected, matches)
             }
-            val cpuUs = if (hasCpu) (threadCpu.sorted()[5] / 1000).toString() else "unavailable"
-            val bytesUsed = if (memory != null) allocated.sorted()[5].toString() else "unavailable"
-            println("questionsPerTurn=$n median elapsedUs=" + elapsed.sorted()[5] / 1000 +
+            val cpuUs = if (hasCpu) (threadCpu.sorted()[15] / 1000).toString() else "unavailable"
+            val bytesUsed = if (memory != null) allocated.sorted()[15].toString() else "unavailable"
+            println("$label questionsPerTurn=$n median elapsedUs=" + elapsed.sorted()[15] / 1000 +
                 " threadCpuUs=$cpuUs allocatedBytes=$bytesUsed")
+        }
+
+        for (n in listOf(60, 20, 6, 1)) {
+            fun questions(turn: Int) = (1..n).map { "Can lot$turn item$it sell locally?" }
+            val prior = (0..5).flatMap { turn ->
+                (1..n).map { setOf("can", "lot$turn", "item$it", "sell", "locally") }
+            }
+            val candidates = listOf(3, 4, 5, 7).flatMap { questions(it) }
+            measure("legacy", n, 3 * n, candidates, prior)
+            // Hold the sets fixed and move the one missing word from first to last.
+            val similar = (1..6 * n).map { setOf("can", "we", "sell", "lot", "old$it") }
+            measure("early", n, 0, (1..n).map { "new$it can we sell lot?" }, similar)
+            measure("late", n, 0, (1..n).map { "can we sell lot new$it?" }, similar)
+            // Four shared words out of eight in the union require the general scoring path.
+            measure("general", n, 0, (1..n).map { "new$it can we sell lot here?" },
+                similar.map { it + "there" })
         }
     }
 }
