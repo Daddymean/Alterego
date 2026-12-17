@@ -8,8 +8,23 @@ import kotlinx.coroutines.CancellationException
 internal val grimQuestionSpan = Regex("""(?:\A|(?<=[.!?\r\n]))[^.!?\r\n]++[?]+""")
 private val word = Regex("""[\p{L}\p{N}]+""")
 
-private fun words(text: String): Set<String> =
-    word.findAll(text.lowercase(Locale.ROOT)).map { it.value }.toSet()
+private fun words(text: String): Set<String> {
+    // Reuse a single matcher for all words in this question. Keep it local
+    // so no message text survives the call through a cached matcher.
+    val matcher = word.toPattern().matcher(text.lowercase(Locale.ROOT))
+    val tokens = linkedSetOf<String>()
+    while (matcher.find()) tokens.add(matcher.group())
+    return tokens
+}
+
+// Only for replies from the last three turns, all included in the six-turn
+// question window. Each span matches itself unless words() would be empty.
+private fun filterHistoryQuestions(answer: String): String {
+    if ('?' !in answer) return answer
+    return grimQuestionSpan.replace(answer) {
+        if (word.containsMatchIn(it.value.lowercase(Locale.ROOT))) "" else it.value
+    }.trim()
+}
 
 private const val QUESTION_SIMILARITY_THRESHOLD = 0.70
 
@@ -23,6 +38,9 @@ internal fun isRepeated(candidate: String, prior: List<Set<String>>): Boolean {
 
         // Even a complete subset cannot exceed this Jaccard score.
         if (smaller.size.toDouble() / larger.size < QUESTION_SIMILARITY_THRESHOLD) return@any false
+        // With at most five distinct words, one miss caps the score at
+        // 4/6, below 0.70. Full containment passes the size check above.
+        if (smaller.size <= 5) return@any smaller.all { it in larger }
         val shared = smaller.count { it in larger }
         val unionSize = current.size + older.size - shared
         shared.toDouble() / unionSize >= QUESTION_SIMILARITY_THRESHOLD
@@ -92,7 +110,7 @@ internal suspend fun generateGrimReply(
     // the candidate, so retain both the original and question-filtered history.
     val comparableAnswers by lazy(LazyThreadSafetyMode.NONE) {
         priorAnswers.flatMap { answer ->
-            val filtered = withoutRepeated(answer)
+            val filtered = filterHistoryQuestions(answer)
             if (filtered == answer) listOf(answer) else listOf(answer, filtered)
         }
     }
