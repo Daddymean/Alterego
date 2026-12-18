@@ -297,17 +297,27 @@ class GrimActiveVaultTest {
             assertEquals("Encrypted Grim storage requires Android 8 (API 26) or newer.", e.message)
         }
         try {
-            grimActiveKey(24, "robolectric")
-            fail("API 24 used the Robolectric key")
+            grimActiveKey(24)
+            fail("API 24 reached the keystore")
         } catch (e: GrimActiveStorageException) {
             assertEquals("Encrypted Grim storage requires Android 8 (API 26) or newer.", e.message)
         }
-        assertEquals("AES", grimActiveKey(26, "robolectric").algorithm)
         try {
-            grimActiveKey(26, "google/pixel")
-            fail("A device fingerprint bypassed the keystore")
+            grimActiveKey(26)
+            fail("Unit test reached a hardware keystore")
         } catch (e: GrimActiveStorageException) {
             assertEquals("Android Keystore could not provide the Grim key.", e.message)
+        }
+        grimMayCreateActiveKey(aliasPresent = true, sealedFileExists = true)
+        grimMayCreateActiveKey(aliasPresent = false, sealedFileExists = false)
+        try {
+            grimMayCreateActiveKey(aliasPresent = false, sealedFileExists = true)
+            fail("A missing key was allowed to replace an existing sealed file")
+        } catch (e: GrimActiveStorageException) {
+            assertEquals(
+                "The Android Keystore key for existing Grim data is unavailable. Nothing was replaced.",
+                e.message
+            )
         }
         try {
             GrimKeystoreKeys.open(26)
@@ -346,10 +356,57 @@ class GrimActiveVaultTest {
     }
 
     @Test fun remoteArchiveDestinationsAreRefused() {
-        expectActiveFailure { grimRejectRemoteArchiveDestination("https") }
-        expectActiveFailure { grimRejectRemoteArchiveDestination("HTTP") }
+        for (scheme in listOf("https", "HTTP", "file", "ftp", "ftps", "ws", "wss", "data", null)) {
+            expectActiveFailure { grimRejectRemoteArchiveDestination(scheme) }
+        }
         grimRejectRemoteArchiveDestination("content")
-        grimRejectRemoteArchiveDestination(null)
+        grimRejectRemoteArchiveDestination("CONTENT")
+    }
+
+    @Test fun twoVaultInstancesShareOneProcessLock() {
+        val dir = tempDir()
+        val first = open(dir)
+        val second = open(dir)
+        val gate = CountDownLatch(1)
+        val errors = AtomicInteger()
+        val threads = listOf(
+            thread {
+                gate.await()
+                try {
+                    check(first.preferences(GRIM_MEMORY_PREFS).edit().putString("fromFirst", "one").commit())
+                } catch (e: Throwable) {
+                    errors.incrementAndGet()
+                }
+            },
+            thread {
+                gate.await()
+                try {
+                    check(second.preferences(GRIM_CHAT_PREFS).edit().putString("fromSecond", "two").commit())
+                } catch (e: Throwable) {
+                    errors.incrementAndGet()
+                }
+            }
+        )
+        gate.countDown()
+        threads.forEach { it.join() }
+        assertEquals(0, errors.get())
+        assertEquals("one", second.preferences(GRIM_MEMORY_PREFS).getString("fromFirst", null))
+        assertEquals("two", first.preferences(GRIM_CHAT_PREFS).getString("fromSecond", null))
+        assertNoTemps(dir)
+    }
+
+    @Test fun loneSurrogateInLegacyMigratesAsWellFormedText() {
+        val dir = tempDir()
+        val legacy = fakeLegacy()
+        legacy.put(GRIM_MEMORY_PREFS, "topic", "keep\uD83Dtail")
+        legacy.put(GRIM_CHAT_PREFS, "exchanges", "\uD83D\uDE00ok")
+        val vault = open(dir, legacy)
+        assertEquals("keeptail", vault.preferences(GRIM_MEMORY_PREFS).getString("topic", null))
+        assertEquals("\uD83D\uDE00ok", vault.preferences(GRIM_CHAT_PREFS).getString("exchanges", null))
+        assertTrue(legacy.stores.getValue(GRIM_MEMORY_PREFS).isEmpty())
+        assertTrue(legacy.stores.getValue(GRIM_CHAT_PREFS).isEmpty())
+        val again = open(dir, legacy)
+        assertEquals("keeptail", again.preferences(GRIM_MEMORY_PREFS).getString("topic", null))
     }
 
     @Test fun returnedRecordsAreACopy() {

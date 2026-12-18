@@ -17,6 +17,35 @@ internal fun String.grimTakeWellFormed(maxChars: Int): String {
     return substring(0, end)
 }
 
+// Legacy notes written before surrogate-safe truncation can contain a lone
+// surrogate. Drop those code units so migration can seal a well-formed copy
+// instead of locking Grim out of the rest of the store.
+internal fun String.grimDropUnpairedSurrogates(): String {
+    val out = StringBuilder(length)
+    var index = 0
+    var changed = false
+    while (index < length) {
+        val c = this[index]
+        if (c.isHighSurrogate()) {
+            val next = index + 1
+            if (next < length && this[next].isLowSurrogate()) {
+                out.append(c).append(this[next])
+                index += 2
+            } else {
+                changed = true
+                index++
+            }
+        } else if (c.isLowSurrogate()) {
+            changed = true
+            index++
+        } else {
+            out.append(c)
+            index++
+        }
+    }
+    return if (changed) out.toString() else this
+}
+
 internal fun grimRequireWellFormed(text: String) {
     var index = 0
     while (index < text.length) {

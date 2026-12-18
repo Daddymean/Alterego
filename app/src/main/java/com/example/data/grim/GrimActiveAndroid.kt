@@ -8,6 +8,7 @@ import androidx.annotation.RequiresApi
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import javax.crypto.SecretKey
 
 internal class AndroidGrimLegacy(private val context: Context) : GrimLegacyVault {
     override fun read(name: String): Map<String, Any> {
@@ -38,10 +39,15 @@ internal class AndroidGrimLegacy(private val context: Context) : GrimLegacyVault
                 "Could not clear legacy store after the encrypted copy was verified."
             )
         }
+        // clear() leaves the XML and its .bak. deleteSharedPreferences removes
+        // both from the app's shared_prefs directory. API 24 is minSdk.
+        if (!context.deleteSharedPreferences(name)) {
+            throw GrimActiveStorageException("Legacy clear did not finish. Both copies kept.")
+        }
     }
 }
 
-/** A user-selected SAF Uri. http and https are refused so this cannot upload. */
+/** A user-selected SAF content Uri. Other schemes, including file and http, are refused. */
 internal class UriGrimDestination(
     private val resolver: ContentResolver,
     private val uri: Uri
@@ -61,7 +67,8 @@ internal class UriGrimDestination(
 
 internal fun openGrimActiveStores(
     context: Context,
-    sdkInt: Int = Build.VERSION.SDK_INT
+    sdkInt: Int = Build.VERSION.SDK_INT,
+    key: SecretKey? = null
 ): GrimActiveStores {
     if (sdkInt < GRIM_ACTIVE_MIN_SDK || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
         throw GrimActiveStorageException(
@@ -69,7 +76,7 @@ internal fun openGrimActiveStores(
         )
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        return openGrimActiveStoresOnSupportedApi(context)
+        return openGrimActiveStoresOnSupportedApi(context, key)
     }
     throw GrimActiveStorageException(
         "Encrypted Grim storage requires Android 8 (API 26) or newer."
@@ -77,11 +84,12 @@ internal fun openGrimActiveStores(
 }
 
 @RequiresApi(Build.VERSION_CODES.O)
-private fun openGrimActiveStoresOnSupportedApi(context: Context): GrimActiveStores {
+private fun openGrimActiveStoresOnSupportedApi(context: Context, key: SecretKey?): GrimActiveStores {
     val vault = GrimActiveVault.open(
         directory = File(context.filesDir, "grim_active"),
         sdkInt = Build.VERSION.SDK_INT,
-        legacy = AndroidGrimLegacy(context)
+        legacy = AndroidGrimLegacy(context),
+        key = key
     )
     return GrimActiveStores(
         history = GrimHistory(vault.preferences(GRIM_CHAT_PREFS)),

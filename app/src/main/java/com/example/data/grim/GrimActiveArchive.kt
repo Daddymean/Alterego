@@ -15,8 +15,10 @@ internal interface GrimSelectedDestination {
 }
 
 internal fun grimRejectRemoteArchiveDestination(scheme: String?) {
-    if (scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)) {
-        throw GrimActiveStorageException("Recovery archives are not uploaded.")
+    if (!scheme.equals("content", ignoreCase = true)) {
+        throw GrimActiveStorageException(
+            "Recovery archives are written only to a content destination you choose."
+        )
     }
 }
 

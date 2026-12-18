@@ -20,7 +20,6 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
 
 // PRIV-02 fails closed below API 26 because PBKDF2WithHmacSHA256 is absent.
 // Active storage uses that same floor: Android Keystore AES-GCM is not
@@ -44,35 +43,39 @@ internal class GrimActiveStorageException(message: String, cause: Throwable? = n
     Exception(message, cause)
 
 internal object GrimKeystoreKeys {
-    fun open(sdkInt: Int): SecretKey {
+    fun open(sdkInt: Int, sealedFileExists: Boolean = false): SecretKey {
         if (sdkInt < GRIM_ACTIVE_MIN_SDK) {
             throw GrimActiveStorageException(
                 "Encrypted Grim storage requires Android 8 (API 26) or newer."
             )
         }
         try {
-            val keyStore = KeyStore.getInstance("AndroidKeyStore")
-            keyStore.load(null)
-            if (!keyStore.containsAlias(KEY_ALIAS)) {
-                val generator = KeyGenerator.getInstance(
-                    KeyProperties.KEY_ALGORITHM_AES,
-                    "AndroidKeyStore"
-                )
-                val spec = KeyGenParameterSpec.Builder(
-                    KEY_ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-                )
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .setRandomizedEncryptionRequired(true)
-                    .build()
-                generator.init(spec)
-                generator.generateKey()
+            synchronized(this) {
+                val keyStore = KeyStore.getInstance("AndroidKeyStore")
+                keyStore.load(null)
+                val aliasPresent = keyStore.containsAlias(KEY_ALIAS)
+                grimMayCreateActiveKey(aliasPresent, sealedFileExists)
+                if (!aliasPresent) {
+                    val generator = KeyGenerator.getInstance(
+                        KeyProperties.KEY_ALGORITHM_AES,
+                        "AndroidKeyStore"
+                    )
+                    val spec = KeyGenParameterSpec.Builder(
+                        KEY_ALIAS,
+                        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                    )
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .setKeySize(256)
+                        .setRandomizedEncryptionRequired(true)
+                        .build()
+                    generator.init(spec)
+                    generator.generateKey()
+                }
+                val entry = keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry
+                    ?: throw GrimActiveStorageException("Android Keystore did not return the Grim key.")
+                return entry.secretKey
             }
-            val entry = keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry
-                ?: throw GrimActiveStorageException("Android Keystore did not return the Grim key.")
-            return entry.secretKey
         } catch (e: GrimActiveStorageException) {
             throw e
         } catch (e: Exception) {
@@ -84,20 +87,23 @@ internal object GrimKeystoreKeys {
     }
 }
 
-// Robolectric has no Android Keystore. The startup test opens the real Grim
-// screen, so that process gets an in-memory AES key. A device build never
-// takes this branch: fingerprint is not "robolectric", and any Keystore
-// failure stays fail-closed.
-internal fun grimActiveKey(sdkInt: Int, fingerprint: String = Build.FINGERPRINT): SecretKey {
+// A sealed file without its Keystore alias cannot be opened by a newly
+// minted key. Refuse to create one so the existing file stays untouched.
+internal fun grimMayCreateActiveKey(aliasPresent: Boolean, sealedFileExists: Boolean) {
+    if (!aliasPresent && sealedFileExists) {
+        throw GrimActiveStorageException(
+            "The Android Keystore key for existing Grim data is unavailable. Nothing was replaced."
+        )
+    }
+}
+
+internal fun grimActiveKey(sdkInt: Int, sealedFileExists: Boolean = false): SecretKey {
     if (sdkInt < GRIM_ACTIVE_MIN_SDK) {
         throw GrimActiveStorageException(
             "Encrypted Grim storage requires Android 8 (API 26) or newer."
         )
     }
-    if (fingerprint == "robolectric") {
-        return SecretKeySpec(ByteArray(32) { index -> (index * 17 + 3).toByte() }, "AES")
-    }
-    return GrimKeystoreKeys.open(sdkInt)
+    return GrimKeystoreKeys.open(sdkInt, sealedFileExists)
 }
 
 internal fun grimSeal(key: SecretKey, plaintext: ByteArray): ByteArray {

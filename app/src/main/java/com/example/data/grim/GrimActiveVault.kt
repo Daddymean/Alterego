@@ -12,6 +12,7 @@ import java.io.IOException
 import java.nio.channels.FileChannel
 import java.nio.file.StandardOpenOption
 import java.util.Arrays
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.SecretKey
 
@@ -73,7 +74,9 @@ internal class GrimActiveVault private constructor(
     private val writer: GrimDurableWriter
 ) : GrimRecoveryStore {
     private val file = File(directory, "grim_active.grimact")
-    private val threadLock = ReentrantLock()
+    // One lock per vault directory for the whole process. FileChannel.lock is
+    // per-process, so a second instance must wait instead of overlapping it.
+    private val threadLock = processLockFor(directory)
     private var depth = 0
     private var channel: FileChannel? = null
     private var heldLock: java.nio.channels.FileLock? = null
@@ -125,7 +128,7 @@ internal class GrimActiveVault private constructor(
             legacySettled = true
             return
         }
-        val snapshots = ACTIVE_SLOTS.associateWith { legacy.read(it) }
+        val snapshots = ACTIVE_SLOTS.associateWith { repairedLegacy(it) }
         if (snapshots.values.all { it.isEmpty() }) {
             legacySettled = true
             return
@@ -136,7 +139,7 @@ internal class GrimActiveVault private constructor(
         )
         validate(document)
         publishUnlocked(document)
-        if (ACTIVE_SLOTS.any { legacy.read(it) != snapshots.getValue(it) }) {
+        if (ACTIVE_SLOTS.any { repairedLegacy(it) != snapshots.getValue(it) }) {
             if (file.exists() && !file.delete()) {
                 throw GrimActiveStorageException(
                     "Legacy changed during migration and the unverified copy could not be removed."
@@ -157,9 +160,9 @@ internal class GrimActiveVault private constructor(
 
     private fun reconcileLegacy(encrypted: GrimActiveDocument) {
         for (slot in ACTIVE_SLOTS) {
-            val seen = legacy.read(slot)
+            val seen = repairedLegacy(slot)
             if (seen.isEmpty()) continue
-            if (seen != encrypted.slot(slot) || legacy.read(slot) != seen) {
+            if (seen != encrypted.slot(slot) || repairedLegacy(slot) != seen) {
                 throw GrimActiveStorageException(
                     "Legacy and encrypted stores differ. Neither was changed."
                 )
@@ -200,11 +203,16 @@ internal class GrimActiveVault private constructor(
         }
     }
 
+    private fun repairedLegacy(name: String): Map<String, Any> =
+        legacy.read(name).mapValues { (_, value) ->
+            if (value is String) value.grimDropUnpairedSurrogates() else value
+        }
+
     private fun rollback(previous: ByteArray?): Boolean {
-        val current = if (file.isFile) file.readBytes() else null
-        if (previous == null && current == null) return true
-        if (previous != null && current != null && current.contentEquals(previous)) return true
         return try {
+            val current = if (file.isFile) file.readBytes() else null
+            if (previous == null && current == null) return true
+            if (previous != null && current != null && current.contentEquals(previous)) return true
             if (previous == null) {
                 !file.exists() || file.delete()
             } else {
@@ -238,8 +246,13 @@ internal class GrimActiveVault private constructor(
         threadLock.lock()
         try {
             if (depth == 0) {
-                acquireProcessLock()
-                deleteStaleTemps()
+                try {
+                    acquireProcessLock()
+                    deleteStaleTemps()
+                } catch (failure: Exception) {
+                    releaseProcessLock()
+                    throw failure
+                }
             }
             depth++
             try {
@@ -263,8 +276,13 @@ internal class GrimActiveVault private constructor(
             StandardOpenOption.CREATE,
             StandardOpenOption.WRITE
         )
-        channel = opened
-        heldLock = opened.lock()
+        try {
+            heldLock = opened.lock()
+            channel = opened
+        } catch (failure: Exception) {
+            opened.close()
+            throw failure
+        }
     }
 
     private fun releaseProcessLock() {
@@ -284,6 +302,13 @@ internal class GrimActiveVault private constructor(
     }
 
     companion object {
+        private val processLocks = ConcurrentHashMap<String, ReentrantLock>()
+
+        private fun processLockFor(directory: File): ReentrantLock {
+            val path = File(directory, "grim_active.lock").canonicalPath
+            return processLocks.computeIfAbsent(path) { ReentrantLock() }
+        }
+
         fun open(
             directory: File,
             sdkInt: Int,
@@ -297,7 +322,8 @@ internal class GrimActiveVault private constructor(
                     "Encrypted Grim storage requires Android 8 (API 26) or newer."
                 )
             }
-            val secret = key ?: grimActiveKey(sdkInt)
+            val sealedExists = File(directory, "grim_active.grimact").isFile
+            val secret = key ?: grimActiveKey(sdkInt, sealedExists)
             val vault = GrimActiveVault(directory, secret, legacy, writer)
             vault.afterWriteForTest = afterWrite
             vault.locked { vault.migrateUnlocked() }

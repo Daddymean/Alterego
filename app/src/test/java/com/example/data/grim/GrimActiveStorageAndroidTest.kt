@@ -12,6 +12,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import javax.crypto.spec.SecretKeySpec
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -25,6 +26,9 @@ import org.robolectric.annotation.Config
 class GrimActiveStorageAndroidTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val secret = "synthetic-recovery-secret".toCharArray()
+    private val installedKey = SecretKeySpec(ByteArray(32) { 11 }, "AES")
+
+    private fun openStores() = openGrimActiveStores(context, key = installedKey)
 
     @Before fun clean() {
         context.getSharedPreferences(GRIM_MEMORY_PREFS, Context.MODE_PRIVATE).edit().clear().commit()
@@ -39,7 +43,7 @@ class GrimActiveStorageAndroidTest {
         GrimMemory(memoryPrefs).execute("/memory off")
         GrimHistory(chatPrefs).save(listOf(GrimExchange("synthetic question", "synthetic reply 🎲")))
 
-        val stores = openGrimActiveStores(context)
+        val stores = openStores()
         assertTrue(memoryPrefs.all.isEmpty())
         assertTrue(chatPrefs.all.isEmpty())
         val listed = stores.memory.execute("/memory")
@@ -60,7 +64,7 @@ class GrimActiveStorageAndroidTest {
         assertFalse(raw.contains("synthetic buyer fees"))
         assertFalse(raw.contains("synthetic reply"))
 
-        val again = openGrimActiveStores(context)
+        val again = openStores()
         assertTrue(again.memory.execute("/memory").message.contains("synthetic buyer fees"))
         assertTrue(again.history.load().isEmpty())
     }
@@ -69,7 +73,7 @@ class GrimActiveStorageAndroidTest {
         val memoryPrefs = context.getSharedPreferences(GRIM_MEMORY_PREFS, Context.MODE_PRIVATE)
         assertTrue(memoryPrefs.edit().putString("topic", "keep").putInt("count", 3).commit())
         try {
-            openGrimActiveStores(context)
+            openStores()
             fail("Unsupported legacy value was migrated")
         } catch (expected: GrimActiveStorageException) {
             assertTrue(expected.message!!.contains("unsupported"))
@@ -100,7 +104,10 @@ class GrimActiveStorageAndroidTest {
             UriGrimDestination(context.contentResolver, Uri.parse("https://example.invalid/archive"))
             fail("Remote destination was accepted")
         } catch (expected: GrimActiveStorageException) {
-            assertEquals("Recovery archives are not uploaded.", expected.message)
+            assertEquals(
+                "Recovery archives are written only to a content destination you choose.",
+                expected.message
+            )
         }
         UriGrimDestination(context.contentResolver, Uri.parse("content://com.example.synthetic/archive"))
     }
