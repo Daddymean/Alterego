@@ -39,7 +39,7 @@ Logical form (compact JSON or CBOR on the wire in a later phase, at most 512 byt
 | `deviceId` (`dev`) | string | Pairing-scoped random id, 1–64 chars of `[A-Za-z0-9_-]`. |
 | `epochId` (`ep`) | u32 | Incremented by the watch on pair or restart. Monotonic per device. |
 | `seq` | u32 | Strictly increasing per (`deviceId`, `epochId`). Gaps are allowed. |
-| `timestampMs` (`ts`) | int64 ≥ 0 | Sender timestamp. Diagnostic only; never trusted for staleness. |
+| `timestampMs` (`ts`) | int64 ≥ 0 | Sender wall-clock timestamp in epoch milliseconds. Used only for the future-skew guard; never used for TTL or receipt age. |
 | `ttlMs` (`ttl_ms`) | u16, 1–65535 | How long the event stays valid after the phone receives it. |
 | `action` (`type` + `body`) | enum | One of `TAP`, `CANCEL`, `ACK`. |
 
@@ -60,7 +60,7 @@ represented. A later wire decoder must likewise reject unknown fields and types.
 | --- | --- |
 | `TAP { target? }` | The user tapped the watch. `target` is an optional short opaque token. |
 | `CANCEL { turn? }` | Barge-in: stop the in-flight turn. |
-| `ACK { ackedSeq }` | The watch confirms it displayed the phone event with that sequence. |
+| `ACK { ackedSeq }` | The watch confirms it displayed the reply for a TAP. `ackedSeq` is the `seq` of that TAP (Phase 0 has no phone-to-watch sequence), so the phone can tell which TAP the ACK completes. |
 
 **The watch never reads or writes memory or chat history.** It cannot invoke
 `/remember`, `/forget`, `/correct`, `/review`, `/memory`, export or restore, and
@@ -77,10 +77,14 @@ rejected or dropped event never changes gate state.
 1. **Structure.** Section 2 validation. Failure → `Rejected(reason)`.
 2. **Device isolation.** No device bound → `NO_DEVICE_BOUND`. `deviceId` differs
    from the bound device → `DEVICE_MISMATCH`.
-3. **Freshness.** Age is measured on the phone's own monotonic clock from
-   receipt, never from the sender's wall clock.
+3. **Freshness.** Receipt age and TTL are measured on the phone's own monotonic
+   clock (`receivedAtMs`, `nowMs`). The future-skew guard is the only check that
+   uses wall-clock time: it compares the sender's epoch-ms `timestampMs` with a
+   separate receiver wall-clock value (`nowWallMs`, epoch milliseconds), because
+   monotonic time has an unrelated origin and would make real timestamps look
+   far in the future.
    - `receivedAtMs < 0` or `nowMs < receivedAtMs` → `INVALID_RECEIPT_TIME`.
-   - `timestampMs − nowMs > 2000 ms` (future-skew guard) → `FUTURE_TIMESTAMP`.
+   - `timestampMs − nowWallMs > 2000 ms` (future-skew guard) → `FUTURE_TIMESTAMP`.
    - `nowMs − receivedAtMs > ttlMs` → `EXPIRED_TTL`. Age equal to `ttlMs` is still valid.
 4. **Epoch and sequence ordering.**
    - `epochId < currentEpochId` → `OLD_EPOCH` (out of order / superseded).
@@ -91,6 +95,10 @@ rejected or dropped event never changes gate state.
 5. **ACK applicability.** An `ACK` is accepted only when a TAP is active in the
    same epoch for the bound device. Otherwise → `ACK_WITHOUT_ACTIVE_TAP`. An ACK
    never starts or supersedes an epoch, so a stray ACK cannot cancel work.
+   - An `ACK` whose `ackedSeq` differs from the `seq` of the active TAP →
+     `ACK_MISMATCH`. This covers a late ACK for a TAP that a newer TAP replaced
+     in the same epoch: the newer TAP stays active. A mismatched ACK changes no
+     state and does not advance the sequence watermark.
 6. **Apply.** Accept and update state.
 
 ### Epoch supersession
@@ -163,6 +171,8 @@ as duplicates. Each call returns an immutable `Decision` with the resulting
 | Envelope validation | `CompanionEnvelopeValidatorTest` |
 | TAP / CANCEL / ACK | `CompanionGateTest` action tests |
 | TTL expiry and future skew, boundaries | `ttl*` and `futureSkew*` tests |
+| Realistic epoch-ms timestamps vs monotonic clock; skew on wall clock | `realisticEpochMs*`, `futureSkewIsJudgedOnWallClockOnly`, `ttlStillUsesMonotonic*`, `injectedWallClock*` |
+| Late ACK for a superseded TAP | `lateAckForSupersededTap*`, `ackNamingUnknownTapSeq*` |
 | Duplicate and out-of-order `(epochId, seq)` | `duplicate*`, `outOfOrder*`, `oldEpoch*` |
 | Epoch supersession | `higherEpoch*` tests |
 | Barge-in and late events for a cancelled epoch | `cancel*` tests |

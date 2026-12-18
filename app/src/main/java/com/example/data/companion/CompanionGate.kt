@@ -3,8 +3,9 @@ package com.example.data.companion
 /**
  * Phone-side receiver gate for Companion Protocol v1 (Phase 0). See docs/COMPANION_PROTOCOL.md.
  *
- * Deterministic: time only enters through the explicit [receive] parameters, or an injected
- * [clock] of receiver monotonic milliseconds. The gate holds no references to memory stores,
+ * Deterministic: time only enters through the explicit [receive] parameters, or injected clocks:
+ * [clock] (receiver monotonic milliseconds, used for receipt age and TTL) and [wallClock]
+ * (receiver wall-clock epoch milliseconds, used only for the future-skew check). The gate holds no references to memory stores,
  * chat history, storage, radios or Android APIs; accepted events are returned to the caller,
  * which decides what a TAP means.
  *
@@ -12,6 +13,7 @@ package com.example.data.companion
  */
 internal class CompanionGate(
     private val clock: () -> Long = { 0L },
+    private val wallClock: () -> Long = { 0L },
     private val maxFutureSkewMs: Long = COMPANION_MAX_FUTURE_SKEW_MS,
 ) {
     /** Lifecycle of the bound device's current epoch. */
@@ -49,6 +51,8 @@ internal class CompanionGate(
         OUT_OF_ORDER,
         EPOCH_CANCELLED,
         ACK_WITHOUT_ACTIVE_TAP,
+        /** The ACK names a seq other than the active TAP's seq (for example a late ACK for a superseded TAP). */
+        ACK_MISMATCH,
     }
 
     /** Outcome of one received event, with the state after processing. */
@@ -103,20 +107,23 @@ internal class CompanionGate(
         boundDeviceId, phase, currentEpochId, lastAcceptedSeq, activeTapEpochId, activeTapSeq,
     )
 
-    /** Receives [envelope] using the injected monotonic clock for both receipt and processing time. */
-    fun receive(envelope: CompanionEnvelope): Decision = clock().let { receive(envelope, it, it) }
+    /** Receives [envelope] using the injected monotonic clock for receipt/processing and [wallClock] for skew. */
+    fun receive(envelope: CompanionEnvelope): Decision = clock().let { receive(envelope, it, it, wallClock()) }
 
     /**
      * Processes one event.
      *
      * @param receivedAtMs receiver monotonic time when the event arrived.
      * @param nowMs receiver monotonic time when it is processed (defaults to [receivedAtMs]).
+     * @param nowWallMs receiver wall-clock time in epoch milliseconds, used only for the
+     *   future-skew check against the sender's epoch-ms [CompanionEnvelope.timestampMs].
      */
     @Synchronized
     fun receive(
         envelope: CompanionEnvelope,
         receivedAtMs: Long,
         nowMs: Long = receivedAtMs,
+        nowWallMs: Long,
     ): Decision {
         fun dropped(reason: DropReason) = Decision.Dropped(reason, snapshot())
 
@@ -128,9 +135,10 @@ internal class CompanionGate(
         val bound = boundDeviceId ?: return dropped(DropReason.NO_DEVICE_BOUND)
         if (envelope.deviceId != bound) return dropped(DropReason.DEVICE_MISMATCH)
 
-        // 3. Freshness, on the receiver's own monotonic clock.
+        // 3. Freshness. Receipt age and TTL use the receiver's monotonic clock; the future-skew
+        // guard compares the sender's epoch-ms timestamp with the receiver's wall clock.
         if (receivedAtMs < 0 || nowMs < receivedAtMs) return dropped(DropReason.INVALID_RECEIPT_TIME)
-        if (envelope.timestampMs - nowMs > maxFutureSkewMs) return dropped(DropReason.FUTURE_TIMESTAMP)
+        if (envelope.timestampMs - nowWallMs > maxFutureSkewMs) return dropped(DropReason.FUTURE_TIMESTAMP)
         if (nowMs - receivedAtMs > envelope.ttlMs) return dropped(DropReason.EXPIRED_TTL)
 
         // 4. Epoch and sequence ordering.
@@ -147,6 +155,9 @@ internal class CompanionGate(
         }
         if (envelope.action is CompanionAction.Ack && (startsNewEpoch || activeTapEpochId != envelope.epochId)) {
             return dropped(DropReason.ACK_WITHOUT_ACTIVE_TAP)
+        }
+        if (envelope.action is CompanionAction.Ack && envelope.action.ackedSeq != activeTapSeq) {
+            return dropped(DropReason.ACK_MISMATCH)
         }
 
         // 5. Apply.

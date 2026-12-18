@@ -38,7 +38,10 @@ internal sealed interface CompanionAction {
     /** Barge-in: stop the in-flight turn. [turn] optionally names the phone turn being cancelled. */
     data class Cancel(val turn: Long? = null) : CompanionAction
 
-    /** Watch confirms it displayed the phone event with sequence [ackedSeq]. */
+    /**
+     * Watch confirms it displayed the reply for a TAP. [ackedSeq] is the `seq` of that TAP
+     * (Phase 0 has no phone-to-watch sequence of its own), so the gate can tell which TAP it completes.
+     */
     data class Ack(val ackedSeq: Long) : CompanionAction
 }
 
