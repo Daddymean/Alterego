@@ -37,8 +37,11 @@ import javax.crypto.spec.SecretKeySpec
 // devices this fails closed with a clear error rather than falling back to a
 // weaker derivation. The secret is normalized to Unicode NFC before the KDF
 // so a composed and a decomposed spelling of the same secret interoperate.
-// The caller's char array is never modified; the normalized copy is wiped
-// after the key spec is created. A blank secret is refused.
+// Already-NFC secrets are detected from the caller's array and copied once;
+// that one copy is validated and used for derivation, then wiped. The
+// caller's array is never modified. Blank secrets, including Unicode spaces
+// such as NBSP, are refused. Derived key bytes and the serialized plaintext
+// are wiped after use.
 //
 // Failure contract: a wrong secret, a blank secret, an altered or truncated
 // archive, an unknown version, text that is not well-formed Unicode, or a
@@ -90,6 +93,10 @@ private const val SALT_BYTES = 16
 private const val IV_BYTES = 12
 private const val GCM_TAG_BITS = 128
 private val ARCHIVE_HEADER_BYTES = ARCHIVE_MAGIC.length + 1 + Int.SIZE_BYTES + SALT_BYTES + IV_BYTES
+// Header + GCM tag + empty payload (record count and total hash). Anything
+// shorter cannot be a sealed archive and is rejected before PBKDF2.
+private val MIN_ARCHIVE_BYTES =
+    ARCHIVE_HEADER_BYTES + GCM_TAG_BITS / 8 + Int.SIZE_BYTES + SHA256_BYTES
 private const val KEY_BITS = 256
 
 // OWASP's current PBKDF2-HMAC-SHA256 guidance is 600,000 iterations. The
@@ -120,35 +127,45 @@ internal fun grimExportRecoveryArchive(
     secret: CharArray,
     iterations: Int = GRIM_RECOVERY_DEFAULT_ITERATIONS
 ): Pair<ByteArray, GrimArchiveSummary> {
-    requireSecret(secret)
-    if (iterations !in MIN_ITERATIONS..MAX_ITERATIONS) {
-        throw GrimRecoveryException("Iteration count out of range.")
-    }
-    val plaintext = encodeRecords(records)
-    val random = SecureRandom()
-    val salt = ByteArray(SALT_BYTES).also(random::nextBytes)
-    val iv = ByteArray(IV_BYTES).also(random::nextBytes)
-    val header = ByteArrayOutputStream().also { bytes ->
-        DataOutputStream(bytes).apply {
-            write(ARCHIVE_MAGIC.toByteArray(Charsets.US_ASCII))
-            writeByte(ARCHIVE_VERSION)
-            writeInt(iterations)
-            write(salt)
-            write(iv)
-            flush()
+    val normalized = validatedSecret(secret)
+    try {
+        if (iterations !in MIN_ITERATIONS..MAX_ITERATIONS) {
+            throw GrimRecoveryException("Iteration count out of range.")
         }
-    }.toByteArray()
-    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(
-        Cipher.ENCRYPT_MODE,
-        deriveKey(secret, salt, iterations),
-        GCMParameterSpec(GCM_TAG_BITS, iv)
-    )
-    // The header is authenticated as associated data: altering the version,
-    // iteration count, salt, or IV fails decryption like any other tamper.
-    cipher.updateAAD(header)
-    val ciphertext = cipher.doFinal(plaintext)
-    return header + ciphertext to summarize(records)
+        // One snapshot, one hash pass. A caller who mutates a MutableList
+        // while PBKDF2 runs cannot make the summary disagree with the payload.
+        val (plaintext, summary) = encodeRecords(records.toList())
+        try {
+            val random = SecureRandom()
+            val salt = ByteArray(SALT_BYTES).also(random::nextBytes)
+            val iv = ByteArray(IV_BYTES).also(random::nextBytes)
+            val header = ByteArrayOutputStream().also { bytes ->
+                DataOutputStream(bytes).apply {
+                    write(ARCHIVE_MAGIC.toByteArray(Charsets.US_ASCII))
+                    writeByte(ARCHIVE_VERSION)
+                    writeInt(iterations)
+                    write(salt)
+                    write(iv)
+                    flush()
+                }
+            }.toByteArray()
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.ENCRYPT_MODE,
+                deriveKey(normalized, salt, iterations),
+                GCMParameterSpec(GCM_TAG_BITS, iv)
+            )
+            // The header is authenticated as associated data: altering the version,
+            // iteration count, salt, or IV fails decryption like any other tamper.
+            cipher.updateAAD(header)
+            val ciphertext = cipher.doFinal(plaintext)
+            return header + ciphertext to summary
+        } finally {
+            wipe(plaintext)
+        }
+    } finally {
+        wipe(normalized)
+    }
 }
 
 /**
@@ -162,21 +179,28 @@ internal fun grimRestoreRecoveryArchive(
     secret: CharArray,
     store: GrimRecoveryStore
 ): GrimArchiveSummary {
-    requireSecret(secret)
-    if (store.records().isNotEmpty()) {
-        throw GrimRecoveryException(
-            "Restore target is not empty; refusing to replace existing data."
-        )
+    val normalized = validatedSecret(secret)
+    try {
+        if (store.records().isNotEmpty()) {
+            throw GrimRecoveryException(
+                "Restore target is not empty; refusing to replace existing data."
+            )
+        }
+        val records = decodeArchive(archive, normalized)
+        val summary = summarize(records)
+        if (!store.installIfEmpty(records)) {
+            throw GrimRecoveryException("Restore target changed. No records were replaced.")
+        }
+        return summary
+    } finally {
+        wipe(normalized)
     }
-    val records = decodeArchive(archive, secret)
-    val summary = summarize(records)
-    if (!store.installIfEmpty(records)) {
-        throw GrimRecoveryException("Restore target changed. No records were replaced.")
-    }
-    return summary
 }
 
-private fun requireSecret(secret: CharArray) {
+// One NFC copy of [secret]. Already-normalized secrets skip the String that
+// Normalizer.normalize would allocate. The returned array is owned by the
+// caller and is not the caller's buffer.
+private fun validatedSecret(secret: CharArray): CharArray {
     val normalized = normalizedSecret(secret)
     try {
         if (normalized.size < MIN_SECRET_LENGTH) {
@@ -184,21 +208,36 @@ private fun requireSecret(secret: CharArray) {
                 "Recovery secret must be at least $MIN_SECRET_LENGTH characters."
             )
         }
-        if (normalized.all { it.isWhitespace() }) {
+        if (isBlankSecret(normalized)) {
             throw GrimRecoveryException("Recovery secret must not be blank.")
         }
-    } finally {
+        return normalized
+    } catch (e: Exception) {
         wipe(normalized)
+        throw e
     }
 }
 
-private fun deriveKey(secret: CharArray, salt: ByteArray, iterations: Int): SecretKeySpec {
-    val normalized = normalizedSecret(secret)
+private fun normalizedSecret(secret: CharArray): CharArray {
+    val chars = CharBuffer.wrap(secret)
+    if (Normalizer.isNormalized(chars, Normalizer.Form.NFC)) {
+        return secret.copyOf()
+    }
+    return Normalizer.normalize(chars, Normalizer.Form.NFC).toCharArray()
+}
+
+// NBSP (U+00A0), figure space, and narrow NBSP are Unicode spaces that
+// Character.isWhitespace rejects. Kotlin's Char.isWhitespace covers them;
+// isSpaceChar keeps that true if this check is ever rewritten against Java.
+private fun isBlankSecret(secret: CharArray): Boolean =
+    secret.all { it.isWhitespace() || Character.isSpaceChar(it) }
+
+// [normalized] is the private copy from validatedSecret. PBEKeySpec clones
+// it; this function wipes that copy before derivation returns.
+private fun deriveKey(normalized: CharArray, salt: ByteArray, iterations: Int): SecretKeySpec {
     val spec = try {
         PBEKeySpec(normalized, salt, iterations, KEY_BITS)
     } finally {
-        // The spec clones the password. Wipe this copy immediately; the
-        // caller's array is a different object and stays intact.
         wipe(normalized)
     }
     try {
@@ -209,17 +248,24 @@ private fun deriveKey(secret: CharArray, salt: ByteArray, iterations: Int): Secr
                 "Recovery archives require Android 8 (API 26) or newer."
             )
         }
-        return SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+        val encoded = factory.generateSecret(spec).encoded
+        try {
+            // SecretKeySpec clones [encoded]; wipe the provider's copy.
+            return SecretKeySpec(encoded, "AES")
+        } finally {
+            wipe(encoded)
+        }
     } finally {
         spec.clearPassword()
     }
 }
 
-private fun normalizedSecret(secret: CharArray): CharArray =
-    Normalizer.normalize(String(secret), Normalizer.Form.NFC).toCharArray()
-
 private fun wipe(chars: CharArray) {
     Arrays.fill(chars, '\u0000')
+}
+
+private fun wipe(bytes: ByteArray) {
+    Arrays.fill(bytes, 0)
 }
 
 // Plaintext layout: record count, then per record the kind/key/value as
@@ -229,7 +275,7 @@ private fun wipe(chars: CharArray) {
 // slide into the next field and still match. Unpaired surrogates are
 // rejected instead of being stored or hashed as '?'. Counts and hashes are
 // compared after restore, per the roadmap, on top of GCM's own authentication.
-private fun encodeRecords(records: List<GrimRecoveryRecord>): ByteArray {
+private fun encodeRecords(records: List<GrimRecoveryRecord>): Pair<ByteArray, GrimArchiveSummary> {
     if (records.size > MAX_RECORDS) {
         throw GrimRecoveryException("Too many records for one archive.")
     }
@@ -256,15 +302,19 @@ private fun encodeRecords(records: List<GrimRecoveryRecord>): ByteArray {
             hashes.add(hash)
             write(hash)
         }
-        write(totalHash(hashes))
+        val digest = totalHash(hashes)
+        write(digest)
         flush()
+        return body.toByteArray() to GrimArchiveSummary(
+            recordCount = records.size,
+            recordsSha256 = digest.joinToString("") { "%02x".format(it) }
+        )
     }
-    return body.toByteArray()
 }
 
-private fun decodeArchive(archive: ByteArray, secret: CharArray): List<GrimRecoveryRecord> {
+private fun decodeArchive(archive: ByteArray, normalized: CharArray): List<GrimRecoveryRecord> {
     val headerBytes = ARCHIVE_HEADER_BYTES
-    if (archive.size <= headerBytes || archive.size > MAX_ARCHIVE_BYTES) {
+    if (archive.size < MIN_ARCHIVE_BYTES || archive.size > MAX_ARCHIVE_BYTES) {
         throw GrimRecoveryException("Archive size is not plausible.")
     }
     val header = archive.copyOfRange(0, headerBytes)
@@ -287,7 +337,7 @@ private fun decodeArchive(archive: ByteArray, secret: CharArray): List<GrimRecov
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
     cipher.init(
         Cipher.DECRYPT_MODE,
-        deriveKey(secret, salt, iterations),
+        deriveKey(normalized, salt, iterations),
         GCMParameterSpec(GCM_TAG_BITS, iv)
     )
     cipher.updateAAD(header)
@@ -298,7 +348,11 @@ private fun decodeArchive(archive: ByteArray, secret: CharArray): List<GrimRecov
         // the message keeps it that way.
         throw GrimRecoveryException("Wrong recovery secret or altered archive.")
     }
-    return decodeRecords(plaintext)
+    try {
+        return decodeRecords(plaintext)
+    } finally {
+        wipe(plaintext)
+    }
 }
 
 private fun decodeRecords(plaintext: ByteArray): List<GrimRecoveryRecord> {

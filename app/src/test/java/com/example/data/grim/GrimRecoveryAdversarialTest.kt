@@ -139,6 +139,8 @@ class GrimRecoveryAdversarialTest {
     @Test fun S1_secretNormalizationDoesNotLockOut() {
         val nfc = Normalizer.normalize("synthetic-café-secret", Normalizer.Form.NFC).toCharArray()
         val nfd = Normalizer.normalize("synthetic-café-secret", Normalizer.Form.NFD).toCharArray()
+        val nfcBefore = nfc.copyOf()
+        val nfdBefore = nfd.copyOf()
         val (archive, _) = grimExportRecoveryArchive(records(), nfc, iterations)
         val store = GrimInMemoryRecoveryStore()
         try {
@@ -146,12 +148,25 @@ class GrimRecoveryAdversarialTest {
         } catch (e: GrimRecoveryException) {
             fail("NFD form of the same secret rejected: " + e.message)
         }
+        assertTrue(nfc.contentEquals(nfcBefore))
+        assertTrue(nfd.contentEquals(nfdBefore))
     }
 
     @Test fun S2_whitespaceOnlySecretRefused() {
         try {
             grimExportRecoveryArchive(records(), "            ".toCharArray(), iterations)
             fail("12-space secret accepted")
+        } catch (e: GrimRecoveryException) {
+            // Expected path.
+        }
+    }
+
+    // NBSP is a Unicode space that Character.isWhitespace does not treat as
+    // whitespace. A secret of only NBSP is still blank.
+    @Test fun S2_nbspOnlySecretRefused() {
+        try {
+            grimExportRecoveryArchive(records(), CharArray(12) { '\u00A0' }, iterations)
+            fail("12-NBSP secret accepted")
         } catch (e: GrimRecoveryException) {
             // Expected path.
         }

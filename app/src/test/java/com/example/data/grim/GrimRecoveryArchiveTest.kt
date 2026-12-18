@@ -105,6 +105,31 @@ class GrimRecoveryArchiveTest {
         }
     }
 
+    // 42..92 bytes is past the 41-byte header but shorter than header + tag +
+    // empty payload. Rejection is the size check, before PBKDF2 or GCM, even
+    // when the header claims the maximum in-range iteration count.
+    @Test fun archivesShorterThanTheSealedMinimumFailBeforeKeyDerivation() {
+        val (emptyArchive, _) = export(emptyList())
+        assertEquals(93, emptyArchive.size)
+        for (length in 42..92) {
+            val truncated = ByteArray(length)
+            emptyArchive.copyInto(truncated, endIndex = length)
+            val claimed = 2_000_000
+            truncated[9] = (claimed ushr 24).toByte()
+            truncated[10] = (claimed ushr 16).toByte()
+            truncated[11] = (claimed ushr 8).toByte()
+            truncated[12] = claimed.toByte()
+            val store = GrimInMemoryRecoveryStore()
+            try {
+                grimRestoreRecoveryArchive(truncated, secret, store)
+                fail("Accepted a $length-byte archive")
+            } catch (expected: GrimRecoveryException) {
+                assertEquals("Archive size is not plausible.", expected.message)
+            }
+            assertTrue(store.records().isEmpty())
+        }
+    }
+
     @Test fun unknownVersionAndGarbageAreRejected() {
         val (archive, _) = export()
         val futureVersion = archive.copyOf()
