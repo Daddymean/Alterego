@@ -33,14 +33,8 @@ internal class AndroidGrimLegacy(private val context: Context) : GrimLegacyVault
         if (name != GRIM_MEMORY_PREFS && name != GRIM_CHAT_PREFS) {
             throw GrimActiveStorageException("Unknown legacy store.")
         }
-        val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
-        if (!prefs.edit().clear().commit()) {
-            throw GrimActiveStorageException(
-                "Could not clear legacy store after the encrypted copy was verified."
-            )
-        }
-        // clear() leaves the XML and its .bak. deleteSharedPreferences removes
-        // both from the app's shared_prefs directory. API 24 is minSdk.
+        // deleteSharedPreferences removes the XML, its .bak, and the in-memory
+        // cache. clear().commit() would leave those files on disk.
         if (!context.deleteSharedPreferences(name)) {
             throw GrimActiveStorageException("Legacy clear did not finish. Both copies kept.")
         }

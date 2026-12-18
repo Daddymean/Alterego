@@ -44,8 +44,11 @@ class GrimActiveStorageAndroidTest {
         GrimHistory(chatPrefs).save(listOf(GrimExchange("synthetic question", "synthetic reply 🎲")))
 
         val stores = openStores()
-        assertTrue(memoryPrefs.all.isEmpty())
-        assertTrue(chatPrefs.all.isEmpty())
+        val prefsDir = File(context.applicationInfo.dataDir, "shared_prefs")
+        for (name in listOf(GRIM_MEMORY_PREFS, GRIM_CHAT_PREFS)) {
+            assertFalse(File(prefsDir, "$name.xml").exists())
+            assertFalse(File(prefsDir, "$name.xml.bak").exists())
+        }
         val listed = stores.memory.execute("/memory")
         assertTrue(listed.message.contains("Recall paused"))
         assertTrue(listed.message.contains("auction = synthetic buyer fees"))

@@ -401,12 +401,12 @@ class GrimActiveVaultTest {
         legacy.put(GRIM_MEMORY_PREFS, "topic", "keep\uD83Dtail")
         legacy.put(GRIM_CHAT_PREFS, "exchanges", "\uD83D\uDE00ok")
         val vault = open(dir, legacy)
-        assertEquals("keeptail", vault.preferences(GRIM_MEMORY_PREFS).getString("topic", null))
+        assertEquals("keep\uFFFDtail", vault.preferences(GRIM_MEMORY_PREFS).getString("topic", null))
         assertEquals("\uD83D\uDE00ok", vault.preferences(GRIM_CHAT_PREFS).getString("exchanges", null))
         assertTrue(legacy.stores.getValue(GRIM_MEMORY_PREFS).isEmpty())
         assertTrue(legacy.stores.getValue(GRIM_CHAT_PREFS).isEmpty())
         val again = open(dir, legacy)
-        assertEquals("keeptail", again.preferences(GRIM_MEMORY_PREFS).getString("topic", null))
+        assertEquals("keep\uFFFDtail", again.preferences(GRIM_MEMORY_PREFS).getString("topic", null))
     }
 
     @Test fun returnedRecordsAreACopy() {

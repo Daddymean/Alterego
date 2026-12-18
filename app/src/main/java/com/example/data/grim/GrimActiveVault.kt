@@ -69,7 +69,8 @@ internal data class GrimActiveDocument(
 @RequiresApi(Build.VERSION_CODES.O)
 internal class GrimActiveVault private constructor(
     private val directory: File,
-    private val key: SecretKey,
+    injectedKey: SecretKey?,
+    private val sdkInt: Int,
     private val legacy: GrimLegacyVault,
     private val writer: GrimDurableWriter
 ) : GrimRecoveryStore {
@@ -77,6 +78,7 @@ internal class GrimActiveVault private constructor(
     // One lock per vault directory for the whole process. FileChannel.lock is
     // per-process, so a second instance must wait instead of overlapping it.
     private val threadLock = processLockFor(directory)
+    private var key: SecretKey? = injectedKey
     private var depth = 0
     private var channel: FileChannel? = null
     private var heldLock: java.nio.channels.FileLock? = null
@@ -178,7 +180,7 @@ internal class GrimActiveVault private constructor(
         val previous = if (file.isFile) file.readBytes() else null
         val plaintext = document.encode()
         val sealed = try {
-            grimSeal(key, plaintext)
+            grimSeal(requireKey(), plaintext)
         } finally {
             Arrays.fill(plaintext, 0)
         }
@@ -203,9 +205,19 @@ internal class GrimActiveVault private constructor(
         }
     }
 
+    private fun requireKey(): SecretKey = key
+        ?: throw GrimActiveStorageException("Encrypted store key is not open.")
+
+    // Runs only after the process file lock is held, so two first launches
+    // cannot both create grim_active_v1.
+    private fun ensureKeyUnlocked() {
+        if (key != null) return
+        key = grimActiveKey(sdkInt, file.isFile)
+    }
+
     private fun repairedLegacy(name: String): Map<String, Any> =
         legacy.read(name).mapValues { (_, value) ->
-            if (value is String) value.grimDropUnpairedSurrogates() else value
+            if (value is String) value.grimReplaceUnpairedSurrogates() else value
         }
 
     private fun rollback(previous: ByteArray?): Boolean {
@@ -234,7 +246,7 @@ internal class GrimActiveVault private constructor(
         if (!file.isFile || file.length() > GRIM_ACTIVE_MAX_SEALED) {
             throw GrimActiveStorageException("Encrypted store has an implausible size.")
         }
-        val plaintext = grimOpen(key, file.readBytes())
+        val plaintext = grimOpen(requireKey(), file.readBytes())
         try {
             return decodeDocument(plaintext)
         } finally {
@@ -249,6 +261,7 @@ internal class GrimActiveVault private constructor(
                 try {
                     acquireProcessLock()
                     deleteStaleTemps()
+                    ensureKeyUnlocked()
                 } catch (failure: Exception) {
                     releaseProcessLock()
                     throw failure
@@ -322,9 +335,7 @@ internal class GrimActiveVault private constructor(
                     "Encrypted Grim storage requires Android 8 (API 26) or newer."
                 )
             }
-            val sealedExists = File(directory, "grim_active.grimact").isFile
-            val secret = key ?: grimActiveKey(sdkInt, sealedExists)
-            val vault = GrimActiveVault(directory, secret, legacy, writer)
+            val vault = GrimActiveVault(directory, key, sdkInt, legacy, writer)
             vault.afterWriteForTest = afterWrite
             vault.locked { vault.migrateUnlocked() }
             return vault
@@ -360,13 +371,30 @@ private fun validateSlot(entries: Map<String, Any>) {
 }
 
 private fun GrimActiveDocument.encode(): ByteArray {
-    val body = ByteArrayOutputStream()
-    DataOutputStream(body).use { out ->
-        out.writeInt(2)
-        out.writeSlot(memory)
-        out.writeSlot(chat)
+    val body = WipingByteArrayOutputStream()
+    try {
+        DataOutputStream(body).use { out ->
+            out.writeInt(2)
+            out.writeSlot(memory)
+            out.writeSlot(chat)
+        }
+        return body.toByteArrayAndWipe()
+    } finally {
+        body.wipe()
     }
-    return body.toByteArray()
+}
+
+private class WipingByteArrayOutputStream : ByteArrayOutputStream() {
+    fun toByteArrayAndWipe(): ByteArray {
+        val copy = toByteArray()
+        wipe()
+        return copy
+    }
+
+    fun wipe() {
+        Arrays.fill(buf, 0)
+        reset()
+    }
 }
 
 private fun DataOutputStream.writeSlot(entries: Map<String, Any>) {

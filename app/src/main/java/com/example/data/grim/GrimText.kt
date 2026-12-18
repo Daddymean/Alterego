@@ -17,10 +17,13 @@ internal fun String.grimTakeWellFormed(maxChars: Int): String {
     return substring(0, end)
 }
 
-// Legacy notes written before surrogate-safe truncation can contain a lone
-// surrogate. Drop those code units so migration can seal a well-formed copy
-// instead of locking Grim out of the rest of the store.
-internal fun String.grimDropUnpairedSurrogates(): String {
+// Legacy notes written with UTF-16 .take() can contain a lone surrogate.
+// Migration replaces each one with U+FFFD so the sealed copy is well-formed
+// Unicode and Grim can open. Live truncation still drops a split pair instead
+// of inserting a replacement character.
+internal const val GRIM_UNPAIRED_SURROGATE_REPLACEMENT = '\uFFFD'
+
+internal fun String.grimReplaceUnpairedSurrogates(): String {
     val out = StringBuilder(length)
     var index = 0
     var changed = false
@@ -32,10 +35,12 @@ internal fun String.grimDropUnpairedSurrogates(): String {
                 out.append(c).append(this[next])
                 index += 2
             } else {
+                out.append(GRIM_UNPAIRED_SURROGATE_REPLACEMENT)
                 changed = true
                 index++
             }
         } else if (c.isLowSurrogate()) {
+            out.append(GRIM_UNPAIRED_SURROGATE_REPLACEMENT)
             changed = true
             index++
         } else {

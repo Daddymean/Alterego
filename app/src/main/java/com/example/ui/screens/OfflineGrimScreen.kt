@@ -52,10 +52,13 @@ import com.example.data.grim.GrimEngine
 import com.example.data.grim.GrimExchange
 import com.example.data.grim.GrimModelStatus
 import com.example.data.grim.createGrimEngine
+import com.example.data.grim.GrimActiveStores
 import com.example.data.grim.openGrimActiveStores
 import com.example.data.grim.grimLocalCommand
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -63,10 +66,22 @@ import kotlinx.coroutines.withTimeoutOrNull
 @Composable
 internal fun OfflineGrimScreen(onExit: () -> Unit) {
     val context = LocalContext.current.applicationContext
-    val opened = remember(context) { runCatching { openGrimActiveStores(context) } }
-    val stores = opened.getOrNull()
+    var opened by remember { mutableStateOf<Result<GrimActiveStores>?>(null) }
+    LaunchedEffect(Unit) {
+        opened = try {
+            withContext(Dispatchers.IO) { Result.success(openGrimActiveStores(context)) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+    val stores = opened?.getOrNull()
     if (stores == null) {
-        GrimStorageUnavailable(onExit, opened.exceptionOrNull()?.message)
+        GrimStorageUnavailable(
+            onExit,
+            opened?.exceptionOrNull()?.message ?: "Opening encrypted local storage…"
+        )
         return
     }
     val history = stores.history
