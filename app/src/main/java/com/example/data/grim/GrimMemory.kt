@@ -150,5 +150,5 @@ internal suspend fun reviewGrimAnswer(history: List<GrimExchange>, memory: Strin
     job.ensureActive()
     if (revised == GRIM_NEED_CONTEXT) throw GrimReviewNeedsContext()
     check(revised.isNotBlank())
-    return revised.take(4800)
+    return revised.grimTakeWellFormed(4800)
 }

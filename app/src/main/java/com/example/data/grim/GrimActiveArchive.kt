@@ -1,0 +1,83 @@
+package com.example.data.grim
+
+import android.os.Build
+import androidx.annotation.RequiresApi
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+
+// Recovery bytes move only through a destination the caller already opened.
+// Nothing in this path selects a cloud provider or opens a network connection.
+
+internal interface GrimSelectedDestination {
+    fun openOutput(): OutputStream
+    fun openInput(): InputStream
+}
+
+internal fun grimRejectRemoteArchiveDestination(scheme: String?) {
+    if (scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)) {
+        throw GrimActiveStorageException("Recovery archives are not uploaded.")
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.O)
+internal object GrimUserArchive {
+    fun export(
+        vault: GrimActiveVault,
+        secret: CharArray,
+        destination: GrimSelectedDestination,
+        iterations: Int = GRIM_RECOVERY_DEFAULT_ITERATIONS
+    ): GrimArchiveSummary {
+        val (bytes, summary) = grimExportRecoveryArchive(vault.records(), secret, iterations)
+        destination.openOutput().use { it.write(bytes) }
+        return summary
+    }
+
+    fun restore(
+        destination: GrimSelectedDestination,
+        secret: CharArray,
+        vault: GrimActiveVault
+    ): GrimArchiveSummary {
+        val bytes = destination.openInput().use { input ->
+            val read = input.readAtMost(MAX_ARCHIVE_BYTES + 1)
+            if (read.size > MAX_ARCHIVE_BYTES) {
+                throw GrimRecoveryException("Archive size is not plausible.")
+            }
+            read
+        }
+        return grimRestoreRecoveryArchive(bytes, secret, vault)
+    }
+}
+
+private const val MAX_ARCHIVE_BYTES = 4 * 1024 * 1024
+
+private fun InputStream.readAtMost(limit: Int): ByteArray {
+    val buffer = ByteArrayOutputStream()
+    val chunk = ByteArray(8192)
+    var remaining = limit
+    while (remaining > 0) {
+        val count = read(chunk, 0, minOf(chunk.size, remaining))
+        if (count < 0) break
+        buffer.write(chunk, 0, count)
+        remaining -= count
+    }
+    return buffer.toByteArray()
+}
+
+@RequiresApi(Build.VERSION_CODES.O)
+internal class GrimActiveStores(
+    val history: GrimHistory,
+    val memory: GrimMemory,
+    val vault: GrimActiveVault
+) {
+    fun exportTo(
+        destination: GrimSelectedDestination,
+        secret: CharArray,
+        iterations: Int = GRIM_RECOVERY_DEFAULT_ITERATIONS
+    ): GrimArchiveSummary = GrimUserArchive.export(vault, secret, destination, iterations)
+
+    fun restoreFrom(
+        destination: GrimSelectedDestination,
+        secret: CharArray
+    ): GrimArchiveSummary = GrimUserArchive.restore(destination, secret, vault)
+}

@@ -5,8 +5,9 @@ no Firebase project, Supabase project, API key, or login. On supported devices t
 first Gemini Nano download can require connectivity. There is no remote inference
 fallback, and the screen does not read or write either journal database.
 
-The latest 40 successful exchanges are stored in separate app-private preferences
-(not database-level encrypted). At most three recent exchanges go to AICore for
+The latest 40 successful exchanges are stored with explicit notes in one
+app-private file sealed with Android Keystore AES-GCM. Nothing is uploaded.
+At most three recent exchanges go to AICore for
 context, along with the latest message. Clear chat removes the saved conversation
 only. Voice, cloud sync, and signed-in companion changes are out of scope.
 

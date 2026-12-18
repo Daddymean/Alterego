@@ -27,7 +27,7 @@ internal enum class GrimCommand(val command: String) {
         }
         STATS -> GrimPerformance.session.report()
         HELP -> "/remember topic = fact • /memory lists notes • /memory off or on • /correct topic = fact • /forget topic • /review revises the last answer • /calc 120 - 18 - 12 • /bid sell=120 premium=25 • /stats shows cost • /stats reset • /privacy • /count"
-        PRIVACY -> "Recent chat is used. /memory off pauses note retrieval. Attached topic names stay in chat until cleared. Memory is local, unencrypted and separate from chat. No journal access or cloud fallback. Up to $GRIM_HISTORY_LIMIT exchanges stay on this device."
+        PRIVACY -> "Recent chat is used. /memory off pauses note retrieval. Attached topic names stay in chat until cleared. Memory and chat are encrypted on this device with the Android Keystore and stay separate from each other and from the journal. A recovery archive is written only to a destination you choose. No cloud upload or cloud fallback. Up to $GRIM_HISTORY_LIMIT exchanges stay on this device."
         COUNT -> "$savedTurns of $GRIM_HISTORY_LIMIT exchanges saved on this device."
     }
 

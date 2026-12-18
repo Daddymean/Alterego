@@ -86,7 +86,7 @@ internal suspend fun generateGrimReply(
             plan.maxOutputTokens ?: 384,
             compact
         )).trim()
-        return GrimReplyCleanup.removeDuplicateClauses(raw).take(plan.maxReplyChars)
+        return GrimReplyCleanup.removeDuplicateClauses(raw).grimTakeWellFormed(plan.maxReplyChars)
     }
 
     val first = request(false)
