@@ -14,12 +14,6 @@ import org.robolectric.annotation.Config
 class GrimFollowUpBenchmarkTest {
     @Test fun benchmarkFollowUp() {
         assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
-        val clock = ManagementFactory.getThreadMXBean()
-        val hasCpu = clock.isCurrentThreadCpuTimeSupported && clock.isThreadCpuTimeEnabled
-        val memory = (clock as? com.sun.management.ThreadMXBean)
-            ?.takeIf { it.isThreadAllocatedMemorySupported && it.isThreadAllocatedMemoryEnabled }
-        fun bytes() = memory?.currentThreadAllocatedBytes ?: 0L
-        fun cpu() = if (hasCpu) clock.currentThreadCpuTime else 0L
         runBlocking {
             for (n in listOf(60, 20, 6, 1, 0)) {
                 fun questions(turn: Int) = (1..n).joinToString(" ") { "Can lot$turn item$it sell locally?" }
@@ -36,27 +30,67 @@ class GrimFollowUpBenchmarkTest {
                         check(it.step == GrimStep.GENERATE)
                         reply
                     }
-                    repeat(if (n == 60) 200 else 80) { assertEquals(reply, turn()) }
-                    val elapsed = LongArray(51)
-                    val threadCpu = LongArray(51)
-                    val allocated = LongArray(51)
-                    for (i in elapsed.indices) {
-                        val startBytes = bytes()
-                        val before = cpu()
-                        val start = System.nanoTime()
-                        val result = turn()
-                        elapsed[i] = System.nanoTime() - start
-                        threadCpu[i] = cpu() - before
-                        allocated[i] = bytes() - startBytes
-                        assertEquals(reply, result)
-                    }
-                    val cpuUs = if (hasCpu) (threadCpu.sorted()[25] / 1000).toString() else "unavailable"
-                    val used = if (memory != null) allocated.sorted()[25].toString() else "unavailable"
-                    println("historyQuestions=$n newQuestions=" + reply.count { it == '?' } +
-                        " elapsedUs=" + elapsed.sorted()[25] / 1000 +
-                        " threadCpuUs=$cpuUs allocatedBytes=$used")
+                    val label = "historyQuestions=$n newQuestions=" + reply.count { it == '?' }
+                    measure(label, if (n == 60) 200 else 80, reply) { turn() }
                 }
             }
         }
+    }
+
+    @Test fun benchmarkEchoChecks() {
+        assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
+        runBlocking {
+            val question = " What is the fee?"
+            val sentence = "Check comparable sales before choosing a bid. "
+            for (length in listOf(1200, 240, 2400, 4600)) {
+                fun prose(id: Int) = "Lot $id. " + sentence.repeat(110).take(length).trimEnd() + "."
+                val history = List(6) { GrimExchange("Task $it", prose(it) + question) }
+                val first = prose(6)
+                val repair = prose(7)
+                val performance = GrimPerformance()
+                suspend fun runCase(label: String, message: String, candidate: String, retry: Boolean) {
+                    measure("length=$length case=$label", 100, if (retry) repair else candidate) {
+                        var calls = 0
+                        val result = generateGrimReply(history, message, performance = performance) {
+                            calls++
+                            if (it.step == GrimStep.REPAIR) repair else candidate
+                        }
+                        check(calls == if (retry) 2 else 1)
+                        result
+                    }
+                }
+                runCase("statement", "Go deeper", first, false)
+                runCase("filtered", "Go deeper", first + question, true)
+                runCase("copy", "Go deeper", history[3].reply, true)
+                runCase("direct", "Give a summary", first.take(2400), false)
+            }
+        }
+    }
+
+    private suspend fun measure(label: String, warmup: Int, expected: String, turn: suspend () -> String) {
+        val clock = ManagementFactory.getThreadMXBean()
+        val hasCpu = clock.isCurrentThreadCpuTimeSupported && clock.isThreadCpuTimeEnabled
+        val memory = (clock as? com.sun.management.ThreadMXBean)
+            ?.takeIf { it.isThreadAllocatedMemorySupported && it.isThreadAllocatedMemoryEnabled }
+        fun bytes() = memory?.currentThreadAllocatedBytes ?: 0L
+        fun cpu() = if (hasCpu) clock.currentThreadCpuTime else 0L
+        repeat(warmup) { assertEquals(expected, turn()) }
+        val elapsed = LongArray(51)
+        val threadCpu = LongArray(51)
+        val allocated = LongArray(51)
+        for (i in elapsed.indices) {
+            val startBytes = bytes()
+            val before = cpu()
+            val start = System.nanoTime()
+            val result = turn()
+            elapsed[i] = System.nanoTime() - start
+            threadCpu[i] = cpu() - before
+            allocated[i] = bytes() - startBytes
+            assertEquals(expected, result)
+        }
+        val cpuUs = if (hasCpu) (threadCpu.sorted()[25] / 1000).toString() else "unavailable"
+        val used = if (memory != null) allocated.sorted()[25].toString() else "unavailable"
+        println("$label elapsedUs=" + elapsed.sorted()[25] / 1000 +
+            " threadCpuUs=$cpuUs allocatedBytes=$used")
     }
 }

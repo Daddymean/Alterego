@@ -52,14 +52,20 @@ internal const val GRIM_DEPTH_LIMIT_MESSAGE =
 
 // Conservative ordered comparison: never treat rearranged words or negation as equivalent.
 // This is a copy detector, not a semantic or factual validator.
-internal object GrimResponsePolicy {
-    private val whitespace = Regex("""\s+""")
+internal class GrimResponsePolicy(earlier: List<String>) {
+    private companion object {
+        val whitespace = Regex("""\s+""")
+    }
+
+    // This snapshot belongs only to the current follow-up and its optional repair.
+    private val previous = earlier.map(::normalized)
+
     private fun normalized(text: String): String =
         text.trim().replace(whitespace, " ").lowercase(Locale.ROOT)
 
-    fun echoes(answer: String, earlier: List<String>): Boolean {
+    fun echoes(answer: String): Boolean {
         val current = normalized(answer)
-        return current.isNotEmpty() && earlier.any { normalized(it) == current }
+        return current.isNotEmpty() && current in previous
     }
 }
 
@@ -108,16 +114,18 @@ internal suspend fun generateGrimReply(
     } else emptyList()
     // Compare like with like: a recycled question may have been removed from
     // the candidate, so retain both the original and question-filtered history.
-    val comparableAnswers by lazy(LazyThreadSafetyMode.NONE) {
-        priorAnswers.flatMap { answer ->
+    val echoPolicy = if (priorAnswers.isEmpty()) null else {
+        val comparableAnswers = priorAnswers.flatMap { answer ->
             val filtered = filterHistoryQuestions(answer)
             if (filtered == answer) listOf(answer) else listOf(answer, filtered)
         }
+        GrimResponsePolicy(comparableAnswers)
     }
-    fun isEcho(text: String) = priorAnswers.isNotEmpty() && GrimResponsePolicy.echoes(text, comparableAnswers)
+    fun isEcho(text: String) = echoPolicy?.echoes(text) == true
     val preserved = withoutRepeated(first)
-    val echo = isEcho(first) || isEcho(preserved)
-    if (!echo && preserved == first) return first
+    val changed = preserved != first
+    val echo = isEcho(first) || (changed && isEcho(preserved))
+    if (!echo && !changed) return first
 
     // When inference dominates, retain a substantive answer after removing a recycled
     // trailing question. Empty, short and echoed answers still require repair.

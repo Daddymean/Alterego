@@ -186,7 +186,7 @@ class GrimConversationTest {
             assertEquals(1, calls)
             assertEquals(changed, result)
         }
-        assertTrue(GrimResponsePolicy.echoes("  THE buyer pays before the seller ships. ", listOf(earlier)))
+        assertTrue(GrimResponsePolicy(listOf(earlier)).echoes("  THE buyer pays before the seller ships. "))
     }
 
     @Test fun expandedExplorationKeepsItsIntent() {
