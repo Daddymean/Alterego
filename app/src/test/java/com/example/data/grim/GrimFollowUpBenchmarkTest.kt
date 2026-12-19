@@ -37,6 +37,36 @@ class GrimFollowUpBenchmarkTest {
         }
     }
 
+    // Keep the candidate small so the history scans dominate. Use a direct
+    // request to exclude the separate three-turn follow-up echo check.
+    @Test fun benchmarkPriorQuestionExtraction() {
+        assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
+        runBlocking {
+            val reply = "Which label is missing?"
+            for (length in listOf(240, 2400, 4600)) {
+                val body = "Check comparable sales. ".repeat(200).take(length)
+                for (position in listOf("first", "last", "none")) {
+                    val history = List(6) {
+                        val question = "Can lot $it sell locally?"
+                        val text = when (position) {
+                            "first" -> "$question $body"
+                            "last" -> "$body. $question"
+                            else -> body
+                        }
+                        GrimExchange("Task $it", text)
+                    }
+                    val performance = GrimPerformance()
+                    measure("length=$length question=$position", 100, reply) {
+                        generateGrimReply(history, "Give a summary", performance = performance) {
+                            check(it.step == GrimStep.GENERATE)
+                            reply
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun benchmarkEchoChecks() {
         assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
         runBlocking {

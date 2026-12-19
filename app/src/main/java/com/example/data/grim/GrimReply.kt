@@ -3,9 +3,40 @@ package com.example.data.grim
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 
-// A leftmost question can only start at the beginning or after a delimiter.
-// Otherwise a long statement without a final '?' is retried at every suffix.
-internal val grimQuestionSpan = Regex("""(?:\A|(?<=[.!?\r\n]))[^.!?\r\n]++[?]+""")
+// Each run of '?' ends at most one question. Walk back only through its
+// own clause, never into a previous match or the text after the last '?'.
+internal inline fun forEachGrimQuestion(text: CharSequence, visit: (Int, Int) -> Unit) {
+    var from = 0
+    while (from < text.length) {
+        val mark = text.indexOf('?', from)
+        if (mark < 0) return
+        var start = mark
+        while (start > from) {
+            when (text[start - 1]) {
+                '.', '!', '\r', '\n' -> break
+                else -> start--
+            }
+        }
+        var end = mark + 1
+        while (end < text.length && text[end] == '?') end++
+        if (start < mark) visit(start, end)
+        from = end
+    }
+}
+
+internal inline fun removeGrimQuestions(text: String, remove: (String) -> Boolean): String {
+    var kept: StringBuilder? = null
+    var cursor = 0
+    forEachGrimQuestion(text) { start, end ->
+        if (remove(text.substring(start, end))) {
+            if (kept == null) kept = StringBuilder(text.length)
+            kept?.append(text, cursor, start)
+            cursor = end
+        }
+    }
+    return (kept?.append(text, cursor, text.length)?.toString() ?: text).trim()
+}
+
 private val word = Regex("""[\p{L}\p{N}]+""")
 
 private fun words(text: String): Set<String> {
@@ -21,9 +52,7 @@ private fun words(text: String): Set<String> {
 // question window. Each span matches itself unless words() would be empty.
 private fun filterHistoryQuestions(answer: String): String {
     if ('?' !in answer) return answer
-    return grimQuestionSpan.replace(answer) {
-        if (word.containsMatchIn(it.value.lowercase(Locale.ROOT))) "" else it.value
-    }.trim()
+    return removeGrimQuestions(answer) { word.containsMatchIn(it.lowercase(Locale.ROOT)) }
 }
 
 private const val QUESTION_SIMILARITY_THRESHOLD = 0.70
@@ -101,13 +130,17 @@ internal suspend fun generateGrimReply(
 
     // A repair can introduce a question even when the first answer had none.
     val prior by lazy(LazyThreadSafetyMode.NONE) {
-        history.takeLast(6).filter { '?' in it.reply }.flatMap { turn ->
-            grimQuestionSpan.findAll(turn.reply).map { words(it.value) }.toList()
+        buildList {
+            for (turn in history.takeLast(6)) {
+                forEachGrimQuestion(turn.reply) { start, end ->
+                    add(words(turn.reply.substring(start, end)))
+                }
+            }
         }
     }
     fun withoutRepeated(response: String): String {
         if ('?' !in response || prior.isEmpty()) return response
-        return grimQuestionSpan.replace(response) { if (isRepeated(it.value, prior)) "" else it.value }.trim()
+        return removeGrimQuestions(response) { isRepeated(it, prior) }
     }
     val priorAnswers = if (plan.followUp) history.takeLast(3).mapNotNull { turn ->
         turn.reply.takeUnless { it == GRIM_DEPTH_LIMIT_MESSAGE }
@@ -141,7 +174,7 @@ internal suspend fun generateGrimReply(
     } catch (_: Exception) {
         ""
     }
-    val repaired = if (echo) withoutRepeated(second) else grimQuestionSpan.replace(second, "").trim()
+    val repaired = if (echo) withoutRepeated(second) else removeGrimQuestions(second) { true }
     if (repaired.isNotEmpty() && !isEcho(repaired)) return repaired
     if (echo) return GRIM_DEPTH_LIMIT_MESSAGE
     return preserved.also {

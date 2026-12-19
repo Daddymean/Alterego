@@ -10,18 +10,28 @@ import org.junit.Test
 class GrimQuestionScanTest {
     private val original = Regex("""[^.!?\r\n]+[?]+""")
 
+    private val bounded = Regex("""(?:\A|(?<=[.!?\r\n]))[^.!?\r\n]++[?]+""")
+
     @Test fun sameQuestionRangesAndRepairText() {
         fun compare(text: String) {
-            assertEquals(original.findAll(text).map { it.range }.toList(),
-                grimQuestionSpan.findAll(text).map { it.range }.toList())
-            assertEquals(original.replace(text, "").trim(), grimQuestionSpan.replace(text, "").trim())
+            val ranges = buildList {
+                forEachGrimQuestion(text) { start, end -> add(start until end) }
+            }
+            assertEquals(original.findAll(text).map { it.range }.toList(), ranges)
+            assertEquals(bounded.findAll(text).map { it.range }.toList(), ranges)
+            assertEquals(original.replace(text, "").trim(), removeGrimQuestions(text) { true })
+            val selective = bounded.replace(text) { if ('a' in it.value) "" else it.value }.trim()
+            assertEquals(selective, removeGrimQuestions(text) { 'a' in it })
         }
         compare("??First??Second? Keep this!\r\nNext? Last.")
         compare("🪐?🌍 next??\u2028line? More text")
         compare("Early? " + "long ".repeat(480) + ". Late?? Keep.")
+        compare("???!!??\r\n? a??b???c? ?!!??tail")
+        compare("??\uD801\uDC00?\u2029a?🪐???\r\nend.")
+        compare("?".repeat(4800))
         val random = Random(42)
         val pieces = listOf("a", " ", "?", "??", ".", "!", "\r", "\n", "é", "例", "😀", "\u2028")
-        repeat(500) {
+        repeat(2000) {
             compare(buildString { repeat(random.nextInt(80)) { append(pieces.random(random)) } })
         }
     }
@@ -35,9 +45,11 @@ class GrimQuestionScanTest {
                 return text[index]
             }
         }
-        assertEquals(1, grimQuestionSpan.findAll(counted).count())
-        // Guard against quadratic suffix retries without a machine-specific time limit.
-        assertTrue("character reads = " + counted.reads, counted.reads in 1..(12 * text.length))
+        var count = 0
+        forEachGrimQuestion(counted) { _, _ -> count++ }
+        assertEquals(1, count)
+        // The unpunctuated tail only needs one forward search for '?'.
+        assertTrue("character reads = " + counted.reads, counted.reads in 1..(text.length + 16))
     }
 
     // Host JVM only. Six history scans and a candidate, without Nano or device data.
@@ -49,23 +61,27 @@ class GrimQuestionScanTest {
         for (length in listOf(100, 600, 1200, 2400, 4700)) {
             val inputs = List(6) { "Which choice? " + "prior text ".repeat(length / 11) } +
                 ("What changed? " + "plain text ".repeat(length / 11))
-            fun scan(pattern: Regex) = inputs.sumOf { pattern.findAll(it).count() }
-            val patterns = listOf(original, grimQuestionSpan)
+            fun scan(index: Int): Int {
+                if (index == 0) return inputs.sumOf { bounded.findAll(it).count() }
+                var matches = 0
+                for (text in inputs) forEachGrimQuestion(text) { _, _ -> matches++ }
+                return matches
+            }
             val elapsed = Array(2) { LongArray(7) }
             val thread = Array(2) { LongArray(7) }
-            repeat(if (length <= 600) 25 else 3) { patterns.forEach { check(scan(it) == 7) } }
+            repeat(100) { check(scan(0) == 7 && scan(1) == 7) }
             repeat(7) { round ->
                 for (i in listOf(round % 2, 1 - round % 2)) {
                     val before = cpu()
                     val start = System.nanoTime()
-                    val matches = scan(patterns[i])
+                    val matches = scan(i)
                     elapsed[i][round] = System.nanoTime() - start
                     thread[i][round] = cpu() - before
                     assertEquals(7, matches)
                 }
             }
-            for (i in patterns.indices) {
-                val label = if (i == 0) "original" else "bounded"
+            for (i in 0..1) {
+                val label = if (i == 0) "bounded" else "scanner"
                 val cpuUs = if (hasCpu) thread[i].sorted()[3].div(1000).toString() else "unavailable"
                 println("tail=$length $label median elapsedUs=" + elapsed[i].sorted()[3] / 1000 +
                     " threadCpuUs=" + cpuUs)
