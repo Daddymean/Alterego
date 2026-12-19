@@ -18,7 +18,9 @@ The planner checks continuation only for depth requests with history. Direct pro
 
 ## Persistent notes and recursive review
 
-Use /remember auction = include buyer fees to save one topic. /correct auction = include shipping replaces it. /memory lists notes and /forget auction removes that key. The reserved topic always applies to every generated turn with recall enabled. Storage is local app-private SharedPreferences without additional encryption, independent of chat clearing. Earlier chats may still contain remembered information. Up to 24 notes, 240 characters each, with at most three exact matching topics per prompt. Only user commands write notes.
+Use /remember auction = include buyer fees to save one topic. /correct auction = include shipping replaces it. /memory lists notes and /forget auction removes that key. The reserved topic always applies to every generated turn with recall enabled. Storage is a local app-private file sealed with Android Keystore AES-GCM, independent of chat clearing. Older preference files are left in place until that sealed copy has been read back and matches them.
+
+**Migration decision.** Notes saved before surrogate-safe truncation can contain a lone UTF-16 surrogate. Migration replaces each unpaired surrogate with U+FFFD and seals that repaired text. The legacy preference files are deleted only after the sealed file reads back as that same repaired text. A failed check leaves both the legacy files and any previous sealed file unchanged. Earlier chats may still contain remembered information. Up to 24 notes, 240 characters each, with at most three exact matching topics per prompt. Only user commands write notes.
 
 /review runs a critique then a revision of the last reply, using the original request still in the 40-turn window. Repeat to review the revision. Only the revision is saved as a chat reply. No autonomous background runs or weight changes.
 

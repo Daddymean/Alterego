@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -45,19 +44,21 @@ import com.example.data.grim.GrimStep
 import com.example.data.grim.GrimContextOverflow
 import com.example.data.grim.GrimReviewNeedsContext
 import com.example.data.grim.preferenceDraft
-import com.example.data.grim.GrimMemory
 import com.example.data.grim.GrimMemoryResult
 import com.example.data.grim.GrimRecall
 import com.example.data.grim.GrimCommand
 import com.example.data.grim.GrimReplyGate
 import com.example.data.grim.GrimEngine
 import com.example.data.grim.GrimExchange
-import com.example.data.grim.GrimHistory
 import com.example.data.grim.GrimModelStatus
 import com.example.data.grim.createGrimEngine
+import com.example.data.grim.GrimActiveStores
+import com.example.data.grim.openGrimActiveStores
 import com.example.data.grim.grimLocalCommand
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -65,12 +66,26 @@ import kotlinx.coroutines.withTimeoutOrNull
 @Composable
 internal fun OfflineGrimScreen(onExit: () -> Unit) {
     val context = LocalContext.current.applicationContext
-    val history = remember(context) {
-        GrimHistory(context.getSharedPreferences("grim_offline_chat", Context.MODE_PRIVATE))
+    var opened by remember { mutableStateOf<Result<GrimActiveStores>?>(null) }
+    LaunchedEffect(Unit) {
+        opened = try {
+            withContext(Dispatchers.IO) { Result.success(openGrimActiveStores(context)) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
-    val memory = remember(context) {
-        GrimMemory(context.getSharedPreferences("grim_explicit_memory", Context.MODE_PRIVATE))
+    val stores = opened?.getOrNull()
+    if (stores == null) {
+        GrimStorageUnavailable(
+            onExit,
+            opened?.exceptionOrNull()?.message ?: "Opening encrypted local storage…"
+        )
+        return
     }
+    val history = stores.history
+    val memory = stores.memory
     val engine = remember { createGrimEngine() }
     val dependencies = remember(history, memory, engine) {
         GrimScreenDependencies(engine, history::load, history::save, memory::recall, memory::execute)
@@ -271,7 +286,7 @@ internal fun OfflineGrimScreen(dependencies: GrimScreenDependencies, onExit: () 
                 }
             }
             item {
-                Text("Grim • On-device only. No cloud fallback or journal access. The latest $GRIM_HISTORY_LIMIT exchanges are saved here. Type /help for local commands.")
+                Text("Grim • On-device only. Chat and memories are encrypted on this device. No cloud upload or journal access. The latest $GRIM_HISTORY_LIMIT exchanges are saved here. Type /help for local commands.")
             }
         }
         if (message.isNotBlank()) {
@@ -394,6 +409,18 @@ internal fun OfflineGrimScreen(dependencies: GrimScreenDependencies, onExit: () 
             },
             modifier = Modifier.testTag("offline_grim_send")
         ) { Text(if (local) "Run locally" else "Send") }
+    }
+}
+
+@Composable
+private fun GrimStorageUnavailable(onExit: () -> Unit, detail: String?) {
+    Column(
+        modifier = Modifier.fillMaxSize().testTag("offline_grim_screen")
+            .windowInsetsPadding(WindowInsets.safeDrawing).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        TextButton(onClick = onExit, modifier = Modifier.testTag("offline_grim_exit")) { Text("Back") }
+        Text(detail ?: "Encrypted local storage is unavailable. Existing memories were not changed.")
     }
 }
 

@@ -25,11 +25,10 @@ import javax.crypto.spec.SecretKeySpec
 // This is the recovery proof slice only. It exports records into an
 // authenticated, encrypted archive sealed with a separate offline recovery
 // secret, and restores that archive into a clean, empty store with no
-// dependency on the old phone's Keystore. It does not read, write, migrate,
-// or change any existing Grim storage: chat history (grim_offline_chat) and
-// explicit notes (grim_explicit_memory) keep behaving exactly as before.
-// Wiring real records through this path is PRIV-03, which the roadmap gates
-// on this restore succeeding first.
+// dependency on the old phone's Keystore. These functions do not open
+// grim_offline_chat or grim_explicit_memory. PRIV-03 seals those live stores
+// with the Android Keystore and calls this archive only for a destination the
+// user selected. This file still does not choose a path or upload anything.
 //
 // Crypto is platform-provided only, never custom: AES-256-GCM for
 // authenticated encryption, PBKDF2-HMAC-SHA256 to derive the key from the
