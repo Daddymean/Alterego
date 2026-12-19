@@ -1,4 +1,4 @@
-# Companion Protocol v1 — Phase 0
+# Companion Protocol v1 — Phase 0 & Phase 1
 
 Status: Phase 0 (spec + pure-Kotlin event contract + receiver gate + unit tests).
 Reference design: [Issue #30, P1-B](https://github.com/Daddymean/Alterego/issues/30#issuecomment-7817205906).
@@ -179,3 +179,79 @@ as duplicates. Each call returns an immutable `Decision` with the resulting
 | Device isolation | `unbound*`, `wrongDevice*`, `rebind*`, `unbind*` |
 | Unsupported schema version | validator and `unsupportedSchema*` tests |
 | Concurrency | `concurrent*` tests |
+
+---
+
+# Phase 1 — BLE Watch Transport
+
+Status: Phase 1 (draft HOLD for Keith — adds Bluetooth permissions; requires two-reviewer sign-off and Keith's merge).
+Code: `app/src/main/java/com/example/data/companion/ble/`.
+Tests: `app/src/test/java/com/example/data/companion/ble/`.
+
+## 9. BLE GATT Profile
+
+The Waveshare ESP32-S3 watch acts as the GATT peripheral; the Pixel 10 Pro acts as the GATT central/client.
+
+| Role | UUID | Properties / Notes |
+| --- | --- | --- |
+| Companion Service | `7b6a0001-4f2d-4c8a-9e31-8b2d5a4c1001` | Dedicated 128-bit service UUID advertised by the watch |
+| Watch → Phone Event Characteristic | `7b6a0002-4f2d-4c8a-9e31-8b2d5a4c1001` | `NOTIFY` (watch pushes framed v1 envelopes) |
+| CCCD | `00002902-0000-1000-8000-00805f9b34fb` | Standard Bluetooth SIG Client Characteristic Configuration Descriptor |
+| Phone → Watch Characteristic (reserved) | `7b6a0003-4f2d-4c8a-9e31-8b2d5a4c1001` | Reserved for Phase 2 (`state`, `reply`, `supersede`); unused in Phase 1 |
+
+## 10. Framing, MTU and Wire JSON Format
+
+### Chunked Frame Header (4 bytes)
+
+BLE ATT MTU defaults to 23 bytes (20-byte notification payload) and Phase 1 requests MTU `247` (clamped to `23..517`). To support envelopes up to `512` bytes even if MTU negotiation stays at 23, every notification carries a 4-byte binary header:
+
+| Offset | Field | Bounds |
+| --- | --- | --- |
+| 0 | `magic` | Must be `0xC1` (Companion v1 frame) |
+| 1 | `frameId` | `0..255` (identifies the message being reassembled) |
+| 2 | `chunkIndex` | `0..totalChunks - 1` |
+| 3 | `totalChunks` | `1..32` (at 20-byte ATT payload, 32 × 16 = 512 bytes) |
+| 4..N | `data` | 1..512 bytes of UTF-8 JSON slice |
+
+`CompanionFrameAssembler` buffers at most one in-flight frame (`<= 512` bytes). Single-chunk frames (`totalChunks == 1`) bypass buffering. Out-of-order chunks, mismatched `frameId`/`totalChunks`, oversized payloads, or stalled partial frames exceeding `2,000 ms` monotonic timeout are discarded immediately and clear the buffer.
+
+### Strict Wire JSON Schema
+
+Compact UTF-8 JSON (`<= 512` bytes):
+
+```json
+{"v":1,"dev":"watch-01","ep":1,"seq":1,"ts":1766000000000,"ttl_ms":5000,"type":"tap","body":{"target":"reply"}}
+```
+
+- `type` must be one of `"tap"`, `"cancel"`, `"ack"`.
+- `body` is optional for `tap` (`{"target":"..."}`) and `cancel` (`{"turn":u32}`), and required for `ack` (`{"acked_seq":u32}`).
+- `CompanionWireCodec` rejects invalid UTF-8, unknown keys (top-level or in `body`), duplicate keys, missing required keys, floats/strings where integers are expected, arrays, nesting depth > 2, and trailing garbage before running `CompanionEnvelopeValidator.validate`.
+
+## 11. Security, Device Filtering, Rate Limiting and Lifecycle
+
+- **Allowlist + OS Bonding (`CompanionDeviceAllowlist`):** the phone never connects to arbitrary BLE devices. A candidate is eligible only if its normalized MAC address is in the explicit allowlist **and** Android reports `BluetoothDevice.BOND_BONDED` (BLE LE Secure Connections). An empty allowlist fails closed.
+- **Rate Limiting (`CompanionRateLimiter`):** sliding 1,000 ms monotonic window capped at `10` events/s before `CompanionGate`. Rate-limited packets never advance gate state.
+- **Two Clock Domains:** `AndroidCompanionBleTransport` supplies `SystemClock.elapsedRealtime()` for receipt age, TTL, frame timeout, rate limiting, and reconnect backoff, and `System.currentTimeMillis()` exclusively for `CompanionGate`'s 2,000 ms future-skew check.
+- **Bounded Reconnect & Clean Teardown:** disconnects/errors reset the frame buffer and rate limiter, call `BluetoothGatt.disconnect()` and `BluetoothGatt.close()` (preventing Android GATT client handle leaks), and retry with exponential backoff (`1s -> 2s -> 4s -> ... -> 30s` cap). `stop()` cancels scans/jobs, unregisters the `ACTION_STATE_CHANGED` receiver, closes GATT, and halts retries.
+- **Zero Payload Logging & Isolation:** the BLE layer logs no packet bytes, device IDs, or payloads, and holds zero references to Grim, memory stores, or chat history.
+
+## 12. Android Permission Matrix (Phase 1)
+
+| Permission | Manifest Scope | API 31+ (e.g. Pixel 10 Pro) | API 24–30 | Purpose |
+| --- | --- | --- | --- | --- |
+| `android.permission.BLUETOOTH_SCAN` | `usesPermissionFlags="neverForLocation"` (`targetApi="s"`) | Runtime prompt | Not used | Filtered BLE scan by `COMPANION_SERVICE_UUID` when watch is not immediately reachable via bonded list; `neverForLocation` prevents location derivation |
+| `android.permission.BLUETOOTH_CONNECT` | Always declared | Runtime prompt | Not used | Query `bondedDevices`, `connectGatt`, MTU/service discovery, CCCD subscribe |
+| `android.permission.BLUETOOTH` | `maxSdkVersion="30"` | Ignored by OS | Install-time | Direct `connectGatt` to already-bonded watch |
+| `android.permission.BLUETOOTH_ADMIN` | `maxSdkVersion="30"` | Ignored by OS | Install-time | Legacy Bluetooth management on API 24–30 |
+| `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` | **Not declared** | Never requested | Never requested | Not needed: API 31+ uses `neverForLocation`; API 24–30 disables BLE scanning and connects directly to bonded devices |
+
+`<uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />` keeps installation open on non-BLE hardware/emulators; the transport fails closed with `Unavailable(BLE_UNSUPPORTED)`.
+
+## 13. On-Device Verification Checklist (Pixel 10 Pro + Waveshare Watch)
+
+The JVM and Robolectric unit tests verify framing, wire decoding, allowlist/bonding policy, rate limiting, two-clock gate integration, backoff, and fail-closed permission states. Real BLE radio behavior requires on-device testing with the Pixel 10 Pro and Waveshare ESP32-S3-Touch-AMOLED-2.06:
+
+1. **Permission grant/deny:** deny `BLUETOOTH_CONNECT` / `BLUETOOTH_SCAN` → verify transport stays `Unavailable(PERMISSION_DENIED)` without crashing; grant both → verify no location permission is requested.
+2. **Bonding & allowlist:** pair the Waveshare watch via Android Bluetooth settings (LE Secure Connections), add its MAC to `CompanionDeviceAllowlist`, verify an unbonded/unknown BLE peripheral advertising `7b6a0001-...` is ignored.
+3. **MTU & chunked delivery:** verify MTU negotiation (`247`) and both single-chunk and 20-byte multi-chunk `tap` / `ack` / `cancel` notifications reach `CompanionGate` as `Accepted`.
+4. **Adapter & lifecycle resilience:** toggle Bluetooth OFF → verify `Unavailable(ADAPTER_OFF)` and clean GATT `close()`; toggle ON → verify automatic reconnect; move watch out of range and back → verify bounded exponential backoff reconnect without leaking GATT clients; call `stop()` → verify immediate disconnect and zero background retries.
