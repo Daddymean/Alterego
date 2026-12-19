@@ -23,9 +23,10 @@ internal enum class GrimCommand(val command: String) {
     fun result(savedTurns: Int): String = when (this) {
         RESET -> {
             GrimPerformance.session.reset()
-            "Timing window reset. Chat and memories are unchanged."
+            GrimTrafficWindow.session.reset()
+            "Timing and app traffic window reset. Chat and memories are unchanged."
         }
-        STATS -> GrimPerformance.session.report()
+        STATS -> GrimPerformance.session.report() + "\n" + GrimTrafficWindow.session.report()
         HELP -> "/remember topic = fact • /memory lists notes • /memory off or on • /correct topic = fact • /forget topic • /review revises the last answer • /calc 120 - 18 - 12 • /bid sell=120 premium=25 • /stats shows cost • /stats reset • /privacy • /count"
         PRIVACY -> "Recent chat is used. /memory off pauses note retrieval. Attached topic names stay in chat until cleared. Memory is local, unencrypted and separate from chat. No journal access or cloud fallback. Up to $GRIM_HISTORY_LIMIT exchanges stay on this device."
         COUNT -> "$savedTurns of $GRIM_HISTORY_LIMIT exchanges saved on this device."
@@ -69,6 +70,7 @@ private class NanoGrimEngine : GrimEngine {
     }
 
     override suspend fun download() {
+        GrimTrafficWindow.session.downloadRequested()
         client.value.download().collect { update ->
             if (update is DownloadStatus.DownloadFailed) throw update.e
         }
