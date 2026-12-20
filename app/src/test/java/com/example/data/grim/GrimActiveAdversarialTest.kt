@@ -39,8 +39,8 @@ class GrimActiveAdversarialTest {
         val dir = tempDir()
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
-        val v1 = GrimActiveVault.open(dir, sdkInt = 34, key = key1)
-        val v2 = GrimActiveVault.open(dir, sdkInt = 34, key = key1)
+        val v1 = GrimActiveVault.openForTest(dir, sdkInt = 34, key = key1)
+        val v2 = GrimActiveVault.openForTest(dir, sdkInt = 34, key = key1)
         v1.beforeInstallPublish = {
             entered.countDown()
             release.await(5, TimeUnit.SECONDS)
@@ -84,7 +84,7 @@ class GrimActiveAdversarialTest {
                 data[name] = emptyMap()
             }
         }
-        val vault = GrimActiveVault.open(dir, sdkInt = 34, legacy = legacy, key = key1)
+        val vault = GrimActiveVault.openForTest(dir, sdkInt = 34, legacy = legacy, key = key1)
         assertEquals("valid", vault.preferences(GRIM_MEMORY_PREFS).getString("note", null))
         assertEquals(
             "hello$GRIM_UNPAIRED_SURROGATE_REPLACEMENT",
@@ -141,18 +141,18 @@ class GrimActiveAdversarialTest {
     @Test
     fun P6_keyLossFailsClosedWithoutMutatingSealedFile() {
         val dir = tempDir()
-        val v1 = GrimActiveVault.open(dir, sdkInt = 34, key = key1)
+        val v1 = GrimActiveVault.openForTest(dir, sdkInt = 34, key = key1)
         assertTrue(v1.preferences(GRIM_MEMORY_PREFS).edit().putString("topic", "synthetic").commit())
         val sealedFile = File(dir, "grim_active.grimact")
         val bytesBefore = sealedFile.readBytes()
         try {
-            GrimActiveVault.open(dir, sdkInt = 34, key = key2)
+            GrimActiveVault.openForTest(dir, sdkInt = 34, key = key2)
             fail("Expected open with the wrong key to fail")
         } catch (expected: GrimActiveStorageException) {
             assertTrue(expected.message!!.contains("damaged") || expected.message!!.contains("key"))
         }
         assertArrayEquals(bytesBefore, sealedFile.readBytes())
-        val v1Again = GrimActiveVault.open(dir, sdkInt = 34, key = key1)
+        val v1Again = GrimActiveVault.openForTest(dir, sdkInt = 34, key = key1)
         assertEquals("synthetic", v1Again.preferences(GRIM_MEMORY_PREFS).getString("topic", null))
         try {
             grimMayCreateActiveKey(aliasPresent = false, sealedFileExists = true)
@@ -180,7 +180,7 @@ class GrimActiveAdversarialTest {
             }
         }
         try {
-            GrimActiveVault.open(dir, sdkInt = 34, legacy = legacy, key = key1)
+            GrimActiveVault.openForTest(dir, sdkInt = 34, legacy = legacy, key = key1)
             fail("Expected an oversized legacy store to fail closed")
         } catch (expected: GrimActiveStorageException) {
             assertTrue(expected.message!!.contains("size"))
@@ -192,7 +192,7 @@ class GrimActiveAdversarialTest {
     @Test
     fun P8_concurrentMemoryAndChatWritesOnSharedVaultPreserveAllKeys() {
         val dir = tempDir()
-        val vault = GrimActiveVault.open(dir, sdkInt = 34, key = key1)
+        val vault = GrimActiveVault.openForTest(dir, sdkInt = 34, key = key1)
         val mem = vault.preferences(GRIM_MEMORY_PREFS)
         val chat = vault.preferences(GRIM_CHAT_PREFS)
         val pool = Executors.newFixedThreadPool(8)
@@ -218,7 +218,7 @@ class GrimActiveAdversarialTest {
 
     @Test
     fun malformedAndOversizedRestoreLeaveAnEmptyStoreEmpty() {
-        val vault = GrimActiveVault.open(tempDir(), sdkInt = 34, key = key1)
+        val vault = GrimActiveVault.openForTest(tempDir(), sdkInt = 34, key = key1)
         val destination = MemoryDestination()
         destination.bytes = ByteArray(40)
         try {
@@ -246,7 +246,7 @@ class GrimActiveAdversarialTest {
             if (syncs > 1) throw IOException("synthetic directory fsync failure")
             FileChannel.open(dir, StandardOpenOption.READ).use { it.force(true) }
         })
-        val vault = GrimActiveVault.open(tempDir(), sdkInt = 34, key = key1, writer = writer)
+        val vault = GrimActiveVault.openForTest(tempDir(), sdkInt = 34, key = key1, writer = writer)
         assertTrue(vault.preferences(GRIM_MEMORY_PREFS).edit().putString("topic", "v1").commit())
         assertFalse(vault.preferences(GRIM_MEMORY_PREFS).edit().putString("topic", "v2").commit())
         assertEquals("v1", vault.preferences(GRIM_MEMORY_PREFS).getString("topic", null))
