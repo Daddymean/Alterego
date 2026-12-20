@@ -1,0 +1,20 @@
+menu "Companion watch"
+
+choice COMPANION_WAKE_WORD_BACKEND
+    prompt "Wake-word backend"
+    default COMPANION_WAKE_WORD_NONE
+    help
+        ESP-Skainet WakeNet comes from the managed component espressif/esp-sr, which is
+        licensed under the "ESPRESSIF MIT License" (use limited to Espressif products)
+        and ships prebuilt libraries and model weights. It is not a dependency of this
+        project; enable only after Keith's license sign-off. See README.md.
+
+config COMPANION_WAKE_WORD_NONE
+    bool "None (null backend)"
+
+config COMPANION_WAKE_WORD_ESP_SR
+    bool "ESP-Skainet WakeNet via espressif/esp-sr (license sign-off required)"
+
+endchoice
+
+endmenu

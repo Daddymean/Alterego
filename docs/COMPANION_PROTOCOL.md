@@ -255,3 +255,47 @@ The JVM and Robolectric unit tests verify framing, wire decoding, allowlist/bond
 2. **Bonding & allowlist:** pair the Waveshare watch via Android Bluetooth settings (LE Secure Connections), add its MAC to `CompanionDeviceAllowlist`, verify an unbonded/unknown BLE peripheral advertising `7b6a0001-...` is ignored.
 3. **MTU & chunked delivery:** verify MTU negotiation (`247`) and both single-chunk and 20-byte multi-chunk `tap` / `ack` / `cancel` notifications reach `CompanionGate` as `Accepted`.
 4. **Adapter & lifecycle resilience:** toggle Bluetooth OFF → verify `Unavailable(ADAPTER_OFF)` and clean GATT `close()`; toggle ON → verify automatic reconnect; move watch out of range and back → verify bounded exponential backoff reconnect without leaking GATT clients; call `stop()` → verify immediate disconnect and zero background retries.
+
+---
+
+# Phase 2 — Watch Firmware Scaffold
+
+Status: scaffold only; not flashed or paired on hardware yet. Because the ESP-Skainet
+license needs Keith's decision (below), the PR is a draft.
+Code: [`firmware/watch-esp32s3/`](../firmware/watch-esp32s3/) (see its README).
+Host tests: `firmware/watch-esp32s3/host_test/run_host_tests.sh`.
+
+## 14. Watch side (Waveshare ESP32-S3-Touch-AMOLED-2.06)
+
+- **Roles (section 9 unchanged):** the watch is the GATT **peripheral**. It advertises
+  service `7b6a0001-4f2d-4c8a-9e31-8b2d5a4c1001`. The phone is the central/client.
+- **Characteristics:** `7b6a0002-...` NOTIFY, and its CCCD write requires an encrypted link.
+  `7b6a0003-...` (phone → watch) is present as an encrypted WRITE and reserved; writes are
+  discarded until the `state` / `reply` / `supersede` schema is specified.
+- **Security:** NimBLE with LE Secure Connections bonding, legacy pairing disabled, one bond
+  persisted in NVS. Pairing is Just Works for now because the watch UI is not wired yet.
+  Events are notified only on an encrypted, bonded and subscribed link.
+- **Wire format:** the portable C core (`components/companion_protocol`) emits the same
+  4-byte frame header and the same compact v1 JSON, byte for byte, as
+  `CompanionFrameCodec` and `CompanionWireCodec`. Host tests check this against the Kotlin
+  sources, and the C frames reassemble through `CompanionFrameAssembler`.
+- **Epoch / seq:** the epoch is stored in NVS and incremented on every boot. `seq` starts at 1
+  in each epoch. Neither one wraps; both fail closed when exhausted.
+- **Wake word:** there is a backend interface with a default `null` backend. The ESP-Skainet
+  WakeNet backend is compiled out and is not a dependency.
+- **Scope cuts:** no Lua VM on the watch, no copyleft dependencies, no cloud endpoints.
+
+### License findings (checked 2026-12-19)
+
+| Component | License |
+| --- | --- |
+| ESP-IDF v5.5.2 | Apache-2.0 |
+| NimBLE (bundled in ESP-IDF) | Apache-2.0 |
+| ESP-Skainet | "ESPRESSIF MIT License" |
+| esp-sr (WakeNet / MultiNet; the component registry lists it as "Custom") | "ESPRESSIF MIT License" |
+| esp-dl, dl_fft, cjson (esp-sr dependencies) | MIT |
+
+The ESPRESSIF MIT License grants permission "for use on all ESPRESSIF SYSTEMS products".
+That field-of-use limit means it is not plain MIT. esp-sr also ships WakeNet/MultiNet as
+prebuilt static libraries and binary model weights. Nothing from ESP-Skainet or esp-sr is
+vendored or declared in this scaffold. **Keith decides** whether that license is acceptable.
