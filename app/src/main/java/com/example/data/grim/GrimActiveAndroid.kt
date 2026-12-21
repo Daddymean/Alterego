@@ -59,10 +59,23 @@ internal class UriGrimDestination(
             ?: throw GrimActiveStorageException("Could not open the selected destination.")
 }
 
+// Production entry point. The vault key always comes from the Android
+// Keystore. Tests that need a software key call openGrimActiveStoresForTest.
 internal fun openGrimActiveStores(
     context: Context,
-    sdkInt: Int = Build.VERSION.SDK_INT,
-    key: SecretKey? = null
+    sdkInt: Int = Build.VERSION.SDK_INT
+): GrimActiveStores = openGrimActiveStoresWithKey(context, sdkInt, null)
+
+internal fun openGrimActiveStoresForTest(
+    context: Context,
+    key: SecretKey,
+    sdkInt: Int = Build.VERSION.SDK_INT
+): GrimActiveStores = openGrimActiveStoresWithKey(context, sdkInt, key)
+
+private fun openGrimActiveStoresWithKey(
+    context: Context,
+    sdkInt: Int,
+    key: SecretKey?
 ): GrimActiveStores {
     if (sdkInt < GRIM_ACTIVE_MIN_SDK || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
         throw GrimActiveStorageException(
@@ -79,12 +92,15 @@ internal fun openGrimActiveStores(
 
 @RequiresApi(Build.VERSION_CODES.O)
 private fun openGrimActiveStoresOnSupportedApi(context: Context, key: SecretKey?): GrimActiveStores {
-    val vault = GrimActiveVault.open(
-        directory = File(context.filesDir, "grim_active"),
-        sdkInt = Build.VERSION.SDK_INT,
-        legacy = AndroidGrimLegacy(context),
-        key = key
-    )
+    val directory = File(context.filesDir, "grim_active")
+    val legacy = AndroidGrimLegacy(context)
+    // Only openGrimActiveStoresForTest passes a key; production passes null
+    // and the vault loads its key from the Android Keystore.
+    val vault = if (key == null) {
+        GrimActiveVault.open(directory, sdkInt = Build.VERSION.SDK_INT, legacy = legacy)
+    } else {
+        GrimActiveVault.openForTest(directory, sdkInt = Build.VERSION.SDK_INT, key = key, legacy = legacy)
+    }
     return GrimActiveStores(
         history = GrimHistory(vault.preferences(GRIM_CHAT_PREFS)),
         memory = GrimMemory(vault.preferences(GRIM_MEMORY_PREFS)),

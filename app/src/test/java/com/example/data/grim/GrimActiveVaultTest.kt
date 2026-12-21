@@ -280,7 +280,7 @@ class GrimActiveVaultTest {
         val legacy = fakeLegacy()
         legacy.put(GRIM_MEMORY_PREFS, "topic", "keep")
         try {
-            GrimActiveVault.open(dir, sdkInt = 24, legacy = legacy, key = key)
+            GrimActiveVault.openForTest(dir, sdkInt = 24, legacy = legacy, key = key)
             fail("API 24 opened the vault")
         } catch (e: GrimActiveStorageException) {
             assertEquals("Encrypted Grim storage requires Android 8 (API 26) or newer.", e.message)
@@ -424,7 +424,7 @@ class GrimActiveVaultTest {
         legacy: FakeLegacy = fakeLegacy(),
         writer: GrimDurableWriter = GrimDurableWriter(),
         afterWrite: ((File) -> Unit)? = null
-    ) = GrimActiveVault.open(dir, sdkInt = 26, legacy = legacy, key = key, writer = writer, afterWrite = afterWrite)
+    ) = GrimActiveVault.openForTest(dir, sdkInt = 26, legacy = legacy, key = key, writer = writer, afterWrite = afterWrite)
 
     private fun fakeLegacy() = FakeLegacy()
 

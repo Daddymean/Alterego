@@ -322,13 +322,34 @@ internal class GrimActiveVault private constructor(
             return processLocks.computeIfAbsent(path) { ReentrantLock() }
         }
 
+        // Production entry point. The key always comes from the Android
+        // Keystore; callers cannot supply a raw key here.
         fun open(
             directory: File,
             sdkInt: Int,
+            legacy: GrimLegacyVault = GrimLegacyVault.EMPTY
+        ): GrimActiveVault = openVault(directory, sdkInt, legacy, null, GrimDurableWriter(), null)
+
+        // Test seam only, named so a production caller cannot mistake it for
+        // the Keystore-backed open. JVM and Robolectric tests inject a software AES key
+        // because the desktop JVM has no Android Keystore, and inject writer
+        // or write hooks to simulate fsync and rename failures.
+        internal fun openForTest(
+            directory: File,
+            sdkInt: Int,
+            key: SecretKey?,
             legacy: GrimLegacyVault = GrimLegacyVault.EMPTY,
-            key: SecretKey? = null,
             writer: GrimDurableWriter = GrimDurableWriter(),
             afterWrite: ((File) -> Unit)? = null
+        ): GrimActiveVault = openVault(directory, sdkInt, legacy, key, writer, afterWrite)
+
+        private fun openVault(
+            directory: File,
+            sdkInt: Int,
+            legacy: GrimLegacyVault,
+            key: SecretKey?,
+            writer: GrimDurableWriter,
+            afterWrite: ((File) -> Unit)?
         ): GrimActiveVault {
             if (sdkInt < GRIM_ACTIVE_MIN_SDK) {
                 throw GrimActiveStorageException(
@@ -384,6 +405,9 @@ private fun GrimActiveDocument.encode(): ByteArray {
     }
 }
 
+// ByteArrayOutputStream drops its old backing array unwiped whenever it
+// grows. Growth is done here instead, so every earlier plaintext copy is
+// zeroed before it is abandoned.
 private class WipingByteArrayOutputStream : ByteArrayOutputStream() {
     fun toByteArrayAndWipe(): ByteArray {
         val copy = toByteArray()
@@ -395,20 +419,50 @@ private class WipingByteArrayOutputStream : ByteArrayOutputStream() {
         Arrays.fill(buf, 0)
         reset()
     }
+
+    @Synchronized
+    override fun write(b: Int) {
+        ensureWipingCapacity(count + 1)
+        super.write(b)
+    }
+
+    @Synchronized
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        if (off < 0 || len < 0 || off + len > b.size) throw IndexOutOfBoundsException()
+        ensureWipingCapacity(count + len)
+        super.write(b, off, len)
+    }
+
+    private fun ensureWipingCapacity(minCapacity: Int) {
+        if (minCapacity <= buf.size) return
+        var next = buf.size * 2
+        if (next < minCapacity) next = minCapacity
+        val grown = Arrays.copyOf(buf, next)
+        Arrays.fill(buf, 0)
+        buf = grown
+    }
 }
 
 private fun DataOutputStream.writeSlot(entries: Map<String, Any>) {
     writeInt(entries.size)
     for ((key, value) in entries.entries.sortedBy { it.key }) {
         val keyBytes = key.grimUtf8Bytes()
-        writeInt(keyBytes.size)
-        write(keyBytes)
+        try {
+            writeInt(keyBytes.size)
+            write(keyBytes)
+        } finally {
+            Arrays.fill(keyBytes, 0)
+        }
         when (value) {
             is String -> {
                 writeByte(TYPE_STRING.toInt())
                 val bytes = value.grimUtf8Bytes()
-                writeInt(bytes.size)
-                write(bytes)
+                try {
+                    writeInt(bytes.size)
+                    write(bytes)
+                } finally {
+                    Arrays.fill(bytes, 0)
+                }
             }
             is Boolean -> {
                 writeByte(TYPE_BOOLEAN.toInt())
@@ -450,7 +504,12 @@ private fun DataInputStream.readSlot(): Map<String, Any> {
         if (keyLength !in 0..(MAX_KEY_CHARS * 3) || keyLength > available()) {
             throw GrimActiveStorageException("Encrypted store payload is damaged.")
         }
-        val key = ByteArray(keyLength).also(::readFully).grimUtf8String()
+        val keyBytes = ByteArray(keyLength).also(::readFully)
+        val key = try {
+            keyBytes.grimUtf8String()
+        } finally {
+            Arrays.fill(keyBytes, 0)
+        }
         if (key.length > MAX_KEY_CHARS || key in entries) {
             throw GrimActiveStorageException("Encrypted store payload is damaged.")
         }
@@ -460,7 +519,12 @@ private fun DataInputStream.readSlot(): Map<String, Any> {
                 if (valueLength !in 0..(MAX_VALUE_CHARS * 3) || valueLength > available()) {
                     throw GrimActiveStorageException("Encrypted store payload is damaged.")
                 }
-                val text = ByteArray(valueLength).also(::readFully).grimUtf8String()
+                val valueBytes = ByteArray(valueLength).also(::readFully)
+                val text = try {
+                    valueBytes.grimUtf8String()
+                } finally {
+                    Arrays.fill(valueBytes, 0)
+                }
                 if (text.length > MAX_VALUE_CHARS) {
                     throw GrimActiveStorageException("Encrypted store payload is damaged.")
                 }
@@ -478,16 +542,89 @@ private fun DataInputStream.readSlot(): Map<String, Any> {
     return entries
 }
 
+// Recovery archive records (PRIV-02) cap one value at 65,536 characters and
+// one key at 128 characters, but the vault stores string values up to
+// 1,048,576 characters, and the saved chat ("exchanges", up to 40 turns)
+// routinely passes 65,536. A long string is therefore exported as bounded
+// chunk records and joined again on restore. Values that fit keep the
+// original one-record form, so archives written before chunking restore
+// unchanged.
+//
+//   whole value:  key = stored key,   value = "s:<text>"
+//   chunked head: key = stored key,   value = "c:<count>:<sha256 of text>"
+//   chunk part:   key = "~" + decimal n (unique within its store),
+//                 value = "p:<index>/<keyChars>:<stored key><piece>"
+//
+// Chunk keys do not embed the stored key, so a stored key of any exported
+// length can be chunked. Export picks chunk keys that no stored entry uses.
+// Restore rejects a chunk key that is also a stored key, and a chunk set
+// must be complete, in range, free of duplicates, within the stored-value
+// limit and match its hash, or the restore fails before anything is
+// installed.
+private const val ARCHIVE_VALUE_CHARS = 65_536
+private const val ARCHIVE_KEY_CHARS = 128
+private const val CHUNK_KEY_PREFIX = "~"
+private const val MAX_CHUNKS_PER_VALUE = 1_024
+private val CHUNK_NUMBER = Regex("0|[1-9][0-9]{0,6}")
+private val SHA256_HEX = Regex("[0-9a-f]{64}")
+
+private fun sha256Hex(text: String): String =
+    java.security.MessageDigest.getInstance("SHA-256")
+        .digest(text.grimUtf8Bytes())
+        .joinToString("") { "%02x".format(it) }
+
+// Splits [text] into pieces of at most [size] characters without cutting a
+// surrogate pair, because each archive field must be well-formed Unicode.
+private fun splitForArchive(text: String, size: Int): List<String> {
+    val pieces = ArrayList<String>()
+    var start = 0
+    while (start < text.length) {
+        var end = minOf(text.length, start + size)
+        if (end < text.length && text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) end--
+        if (end <= start) throw GrimActiveStorageException("Archive chunk size is too small.")
+        pieces += text.substring(start, end)
+        start = end
+    }
+    return pieces
+}
+
 private fun GrimActiveDocument.toRecords(): List<GrimRecoveryRecord> {
     val records = ArrayList<GrimRecoveryRecord>()
     fun add(kind: String, entries: Map<String, Any>) {
-        for ((key, value) in entries.entries.sortedBy { it.key }) {
-            val encoded = when (value) {
-                is String -> "s:$value"
-                is Boolean -> if (value) "b:true" else "b:false"
-                else -> throw GrimActiveStorageException("Unsupported stored value.")
+        var nextChunkKey = 0
+        fun freshChunkKey(): String {
+            while (true) {
+                val candidate = CHUNK_KEY_PREFIX + nextChunkKey
+                nextChunkKey++
+                if (candidate !in entries) return candidate
             }
-            records += GrimRecoveryRecord(kind, key, encoded)
+        }
+        for ((key, value) in entries.entries.sortedBy { it.key }) {
+            if (key.length > ARCHIVE_KEY_CHARS) {
+                throw GrimActiveStorageException("A stored key is too long for a recovery archive.")
+            }
+            if (value is Boolean) {
+                records += GrimRecoveryRecord(kind, key, if (value) "b:true" else "b:false")
+                continue
+            }
+            if (value !is String) throw GrimActiveStorageException("Unsupported stored value.")
+            if (value.length + 2 <= ARCHIVE_VALUE_CHARS) {
+                records += GrimRecoveryRecord(kind, key, "s:$value")
+                continue
+            }
+            val header = "p:0/${key.length}:$key"
+            val pieces = splitForArchive(value, ARCHIVE_VALUE_CHARS - (header.length + 4))
+            if (pieces.size < 2 || pieces.size > MAX_CHUNKS_PER_VALUE) {
+                throw GrimActiveStorageException("A stored value needs too many archive chunks.")
+            }
+            records += GrimRecoveryRecord(kind, key, "c:${pieces.size}:${sha256Hex(value)}")
+            pieces.forEachIndexed { index, piece ->
+                records += GrimRecoveryRecord(
+                    kind,
+                    freshChunkKey(),
+                    "p:$index/${key.length}:$key$piece"
+                )
+            }
         }
     }
     add(GRIM_MEMORY_PREFS, memory)
@@ -495,27 +632,127 @@ private fun GrimActiveDocument.toRecords(): List<GrimRecoveryRecord> {
     return records
 }
 
+private class ChunkHead(val count: Int, val sha256: String) {
+    val pieces = HashMap<Int, String>()
+}
+
+private class ChunkPart(val base: String, val index: Int, val piece: String)
+
+private fun parseChunkPart(value: String): ChunkPart {
+    val body = value.substring(2)
+    val slash = body.indexOf('/')
+    val colon = body.indexOf(':')
+    if (slash <= 0 || colon <= slash + 1) {
+        throw GrimActiveStorageException("Archive chunk is malformed.")
+    }
+    val indexText = body.substring(0, slash)
+    val lengthText = body.substring(slash + 1, colon)
+    if (!CHUNK_NUMBER.matches(indexText) || !CHUNK_NUMBER.matches(lengthText)) {
+        throw GrimActiveStorageException("Archive chunk is malformed.")
+    }
+    val keyChars = lengthText.toInt()
+    val rest = body.substring(colon + 1)
+    if (keyChars !in 1..ARCHIVE_KEY_CHARS || rest.length < keyChars) {
+        throw GrimActiveStorageException("Archive chunk is malformed.")
+    }
+    val index = indexText.toInt()
+    if (index >= MAX_CHUNKS_PER_VALUE) {
+        throw GrimActiveStorageException("Archive chunk is out of range or duplicated.")
+    }
+    return ChunkPart(rest.substring(0, keyChars), index, rest.substring(keyChars))
+}
+
 private fun documentFrom(records: List<GrimRecoveryRecord>): GrimActiveDocument {
-    val memory = linkedMapOf<String, Any>()
-    val chat = linkedMapOf<String, Any>()
+    val slots = mapOf(
+        GRIM_MEMORY_PREFS to linkedMapOf<String, Any>(),
+        GRIM_CHAT_PREFS to linkedMapOf<String, Any>()
+    )
+    val heads = mapOf(
+        GRIM_MEMORY_PREFS to HashMap<String, ChunkHead>(),
+        GRIM_CHAT_PREFS to HashMap<String, ChunkHead>()
+    )
+    val parts = mapOf(
+        GRIM_MEMORY_PREFS to ArrayList<ChunkPart>(),
+        GRIM_CHAT_PREFS to ArrayList<ChunkPart>()
+    )
+    val chunkKeys = mapOf(
+        GRIM_MEMORY_PREFS to HashSet<String>(),
+        GRIM_CHAT_PREFS to HashSet<String>()
+    )
     for (record in records) {
-        val target = when (record.kind) {
-            GRIM_MEMORY_PREFS -> memory
-            GRIM_CHAT_PREFS -> chat
-            else -> throw GrimActiveStorageException("Unknown store in archive.")
-        }
-        if (record.key.isEmpty() || record.key in target) {
+        val target = slots[record.kind] ?: throw GrimActiveStorageException("Unknown store in archive.")
+        if (record.key.isEmpty() || record.key in target || record.key in chunkKeys.getValue(record.kind)) {
             throw GrimActiveStorageException("Invalid or duplicate record.")
         }
-        val value: Any = when {
-            record.value.startsWith("s:") -> record.value.substring(2)
-            record.value == "b:true" -> true
-            record.value == "b:false" -> false
+        val value = record.value
+        if (value.startsWith("p:")) {
+            chunkKeys.getValue(record.kind).add(record.key)
+            parts.getValue(record.kind) += parseChunkPart(value)
+            continue
+        }
+        when {
+            value.startsWith("s:") -> target[record.key] = value.substring(2)
+            value == "b:true" -> target[record.key] = true
+            value == "b:false" -> target[record.key] = false
+            value.startsWith("c:") -> {
+                val fields = value.substring(2).split(':')
+                if (fields.size != 2 || !CHUNK_NUMBER.matches(fields[0]) ||
+                    !SHA256_HEX.matches(fields[1])
+                ) {
+                    throw GrimActiveStorageException("Archive chunk header is invalid.")
+                }
+                val count = fields[0].toInt()
+                if (count !in 2..MAX_CHUNKS_PER_VALUE) {
+                    throw GrimActiveStorageException("Archive chunk header is invalid.")
+                }
+                target[record.key] = true // placeholder until the chunks are joined
+                heads.getValue(record.kind)[record.key] = ChunkHead(count, fields[1])
+            }
             else -> throw GrimActiveStorageException("Unknown value encoding.")
         }
-        target[record.key] = value
     }
-    val document = GrimActiveDocument(memory, chat)
+    for (kind in slots.keys) {
+        val target = slots.getValue(kind)
+        val slotHeads = heads.getValue(kind)
+        for (used in chunkKeys.getValue(kind)) {
+            if (used in target) {
+                throw GrimActiveStorageException("Archive chunk key collides with a stored key.")
+            }
+        }
+        for (part in parts.getValue(kind)) {
+            val head = slotHeads[part.base]
+                ?: throw GrimActiveStorageException("Archive chunk has no header.")
+            if (part.index >= head.count || head.pieces.put(part.index, part.piece) != null) {
+                throw GrimActiveStorageException("Archive chunk is out of range or duplicated.")
+            }
+        }
+        for ((base, head) in slotHeads) {
+            if (head.pieces.size != head.count) {
+                throw GrimActiveStorageException("Archive is missing chunks.")
+            }
+            val joined = StringBuilder()
+            for (index in 0 until head.count) {
+                val piece = head.pieces.getValue(index)
+                if (piece.isEmpty() || joined.length + piece.length > MAX_VALUE_CHARS) {
+                    throw GrimActiveStorageException("Archive chunk set is empty or too long.")
+                }
+                joined.append(piece)
+            }
+            val text = joined.toString()
+            if (text.length + 2 <= ARCHIVE_VALUE_CHARS) {
+                // A value that fits one record is never exported chunked.
+                throw GrimActiveStorageException("Archive chunk set is not canonical.")
+            }
+            if (sha256Hex(text) != head.sha256) {
+                throw GrimActiveStorageException("Archive chunks do not match their header.")
+            }
+            target[base] = text
+        }
+    }
+    val document = GrimActiveDocument(
+        slots.getValue(GRIM_MEMORY_PREFS),
+        slots.getValue(GRIM_CHAT_PREFS)
+    )
     validate(document)
     return document
 }

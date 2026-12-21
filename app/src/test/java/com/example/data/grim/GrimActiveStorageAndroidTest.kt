@@ -28,7 +28,7 @@ class GrimActiveStorageAndroidTest {
     private val secret = "synthetic-recovery-secret".toCharArray()
     private val installedKey = SecretKeySpec(ByteArray(32) { 11 }, "AES")
 
-    private fun openStores() = openGrimActiveStores(context, key = installedKey)
+    private fun openStores() = openGrimActiveStoresForTest(context, key = installedKey)
 
     @Before fun clean() {
         context.getSharedPreferences(GRIM_MEMORY_PREFS, Context.MODE_PRIVATE).edit().clear().commit()
