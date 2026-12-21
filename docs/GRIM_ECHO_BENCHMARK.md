@@ -75,3 +75,63 @@ can do extra work if both answers match early or a repair fails. Up to six
 normalized strings can stay live through a repair. Allocated bytes measure
 allocation traffic only. Peak and retained memory, battery, device latency,
 model quality and typical usage remain unmeasured.
+
+## Whitespace normalization on December 21, 2026
+
+In a separate instrumented run on `fe093a3`, the long filtered case spent
+537 µs of 637 µs in nine calls to `GrimResponsePolicy.normalized`. Replacing
+every whitespace run with one space rebuilds even single-spaced prose. The
+new code uses the same platform regex and allocates a builder only when a
+match needs changing. Trimming, whole-string lowercasing with Locale.ROOT,
+word order, punctuation and echo decisions stay the same.
+
+### Reproduce the comparison
+
+Run both methods below with JDK 21 and the Android SDK. Copy only the
+updated `app/src/test/java/com/example/data/grim/GrimFollowUpBenchmarkTest.kt`
+to a separate working tree at `fe093a3` for the baseline.
+
+```sh
+GRIM_BENCHMARK=1 bash gradlew :app:testDebugUnitTest --rerun-tasks \
+  --tests 'com.example.data.grim.GrimFollowUpBenchmarkTest.benchmarkEchoWhitespace' \
+  --tests 'com.example.data.grim.GrimFollowUpBenchmarkTest.benchmarkEchoChecks' --info
+```
+
+The new method scripts a follow-up, a recycled question and one successful
+repair. The prose settings are 240, 1,200 and 4,600 characters. After
+substitutions each body is capped at the setting plus five, before adding
+the identifier, punctuation and question. The cases cover ordinary spaces,
+tabs and repeated spaces, mixed scripts, a final line break before another
+word and an unbroken body. The last case still has spaces in the label and
+question. The original filtered fixture above provides a cross-check.
+
+### Results
+
+Median of five JVM medians per revision with interleaved order. The same
+standalone setup as above used OpenJDK 21 with `-Xbatch -XX:CICompilerCount=2
+-Xmx512m` to reduce background compilation variability. Each JVM ran the
+whitespace method first (250 warmups per case), then the original echo method
+(100 warmups per case), with 51 timed turns per case. The synthetic host
+measurements include the full reply logic with scripted generation.
+Gradle/Robolectric and Android timings may differ.
+
+| Case | Prose | Elapsed µs before → after | Thread CPU µs before → after | Thread bytes allocated before → after |
+|---|---:|---:|---:|---:|
+| Filtered | 240 | 30 → 27 | 30 → 27 | 51,176 → 42,512 |
+| Filtered | 1,200 | 111 → 89 | 111 → 90 | 131,176 → 77,152 |
+| Filtered | 2,400 | 226 → 168 | 226 → 169 | 212,088 → 105,648 |
+| Filtered | 4,600 | 414 → 312 | 415 → 313 | 352,280 → 142,984 |
+| Direct | 4,600 | 9 → 9 | 9 → 9 | 24,152 → 24,152 |
+| Single | 4,600 | 690 → 363 | 597 → 364 | 352,584 → 143,288 |
+| Mixed | 4,600 | 403 → 356 | 378 → 361 | 266,840 → 224,496 |
+| Unicode | 4,600 | 759 → 474 | 693 → 474 | 715,496 → 298,488 |
+| Late break | 4,600 | 387 → 320 | 388 → 320 | 352,760 → 227,328 |
+| Unbroken body | 4,600 | 198 → 219 | 199 → 219 | 264,328 → 143,320 |
+
+The long filtered elapsed medians ranged from 387–546 µs before and 293–407 µs
+after. Timing was sensitive to warmup and host load, especially for the first
+cases. The unbroken body was slower despite lower allocation traffic. The
+tests compare results against the previous expression, including ASCII
+controls, Unicode separators, case folding and long nearly unchanged strings.
+No timing threshold gates CI. This does not estimate retained memory,
+battery use, model quality or real conversation latency.
