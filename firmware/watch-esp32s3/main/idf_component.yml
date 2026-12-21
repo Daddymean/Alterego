@@ -1,0 +1,9 @@
+## ESP-IDF managed component manifest for the companion watch scaffold.
+##
+## Deliberately does NOT depend on espressif/esp-sr (ESP-Skainet WakeNet): esp-sr is
+## licensed under the "ESPRESSIF MIT License" (field-of-use limited to Espressif
+## products) with prebuilt libraries and model weights. Add it only after Keith's
+## license sign-off:
+##   espressif/esp-sr: "~2.3.0"
+dependencies:
+  idf: ">=5.3,<6.0"
