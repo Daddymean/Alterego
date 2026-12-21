@@ -366,6 +366,124 @@ static void dump_vectors(void)
     }
 }
 
+
+/* ---- Bond protection policy ---- */
+
+/* Minimal model of NimBLE's bond store with MAX_BONDS = 1, driven by the policy.
+ * Mirrors ble_store_config_write_*_sec (same peer replaces in place, otherwise
+ * ESTORE_CAP -> OVERFLOW event) and ble_sm_chk_store_overflow (FULL event). */
+typedef struct {
+    bool has_bond;
+    int owner; /* which peer owns the stored bond */
+    int bonds_deleted;
+} model_store_t;
+
+static bool model_pairing_start(model_store_t *m)
+{
+    /* FULL check before pairing: count >= 1 means no capacity. */
+    if (m->has_bond) {
+        cp_store_decision_t d = cp_bond_store_decision(true, CP_STORE_EVENT_FULL, CP_STORE_OBJ_SEC);
+        if (d != CP_STORE_ALLOW) {
+            return false; /* pairing refused, nothing deleted */
+        }
+        /* Allowed while bonded would mean evicting later. */
+    }
+    return cp_bond_pairing_allowed(m->has_bond);
+}
+
+static bool model_pair(model_store_t *m, int peer, bool same_peer_repeat)
+{
+    if (same_peer_repeat && m->has_bond && m->owner == peer) {
+        /* REPEAT_PAIRING: ignored, bond kept. */
+        return cp_bond_allow_repeat_pairing();
+    }
+    if (!model_pairing_start(m)) {
+        return false;
+    }
+    /* Write keys: if full and different peer -> OVERFLOW. */
+    if (m->has_bond && m->owner != peer) {
+        cp_store_decision_t d = cp_bond_store_decision(true, CP_STORE_EVENT_OVERFLOW, CP_STORE_OBJ_SEC);
+        if (d != CP_STORE_ALLOW) {
+            return false;
+        }
+        m->bonds_deleted++;
+    }
+    bool was = m->has_bond;
+    m->has_bond = true;
+    m->owner = peer;
+    (void)was;
+    return true;
+}
+
+static void model_explicit_clear(model_store_t *m)
+{
+    m->has_bond = false;
+    m->owner = -1;
+}
+
+static void test_bond_policy(void)
+{
+    /* Pairing allowed only when no bond is stored. */
+    CHECK(cp_bond_pairing_allowed(false));
+    CHECK(!cp_bond_pairing_allowed(true));
+
+    /* Security records: refuse FULL/OVERFLOW while bonded, allow when empty. */
+    CHECK(cp_bond_store_decision(true, CP_STORE_EVENT_FULL, CP_STORE_OBJ_SEC) == CP_STORE_REFUSE);
+    CHECK(cp_bond_store_decision(true, CP_STORE_EVENT_OVERFLOW, CP_STORE_OBJ_SEC) == CP_STORE_REFUSE);
+    CHECK(cp_bond_store_decision(false, CP_STORE_EVENT_FULL, CP_STORE_OBJ_SEC) == CP_STORE_ALLOW);
+    CHECK(cp_bond_store_decision(false, CP_STORE_EVENT_OVERFLOW, CP_STORE_OBJ_SEC) == CP_STORE_ALLOW);
+
+    /* Non-bond records never cause bond deletion. */
+    CHECK(cp_bond_store_decision(true, CP_STORE_EVENT_OVERFLOW, CP_STORE_OBJ_OTHER) == CP_STORE_MAKE_ROOM);
+    CHECK(cp_bond_store_decision(true, CP_STORE_EVENT_FULL, CP_STORE_OBJ_OTHER) == CP_STORE_ALLOW);
+
+    /* Repeat pairing is always ignored (never deletes the bond). */
+    CHECK(!cp_bond_allow_repeat_pairing());
+
+    /* Pairing completion classification. */
+    CHECK(cp_bond_pairing_complete(false, true, true) == CP_PAIR_RESULT_NEW_BOND);
+    CHECK(cp_bond_pairing_complete(false, false, false) == CP_PAIR_RESULT_NONE);
+    CHECK(cp_bond_pairing_complete(false, true, false) == CP_PAIR_RESULT_NONE);
+    CHECK(cp_bond_pairing_complete(true, true, true) == CP_PAIR_RESULT_REJECT);
+    CHECK(cp_bond_pairing_complete(true, false, true) == CP_PAIR_RESULT_NONE);
+
+    /* Scenario: owner (peer 1) bonds; strangers (2..6) try to pair and fail; bond stays. */
+    model_store_t m = {.has_bond = false, .owner = -1, .bonds_deleted = 0};
+    CHECK(model_pair(&m, 1, false));
+    CHECK(m.has_bond && m.owner == 1);
+    for (int stranger = 2; stranger <= 6; stranger++) {
+        CHECK(!model_pair(&m, stranger, false));
+        CHECK(m.has_bond && m.owner == 1);
+    }
+    CHECK(m.bonds_deleted == 0);
+
+    /* Spoofed repeat pairing from the bonded address: ignored, bond kept. */
+    CHECK(!model_pair(&m, 1, true));
+    CHECK(m.has_bond && m.owner == 1 && m.bonds_deleted == 0);
+
+    /* Explicit clear re-opens pairing; a new peer can then bond. */
+    model_explicit_clear(&m);
+    CHECK(!m.has_bond);
+    CHECK(model_pair(&m, 7, false));
+    CHECK(m.has_bond && m.owner == 7);
+    CHECK(!model_pair(&m, 8, false));
+    CHECK(m.owner == 7 && m.bonds_deleted == 0);
+
+    /* Epoch increments on new pairing / bond clear (section 2). */
+    cp_watch_state_t s;
+    uint32_t seq = 0;
+    CHECK(cp_watch_state_boot(&s, "watch-01", 4) == CP_OK && s.epoch == 5);
+    CHECK(cp_watch_state_next_seq(&s, &seq) == CP_OK && seq == 1);
+    /* new bond stored -> new epoch, seq restarts */
+    CHECK(cp_bond_pairing_complete(false, true, true) == CP_PAIR_RESULT_NEW_BOND);
+    CHECK(cp_watch_state_new_epoch(&s) == CP_OK && s.epoch == 6 && s.last_seq == 0);
+    CHECK(cp_watch_state_next_seq(&s, &seq) == CP_OK && seq == 1);
+    /* explicit bond clear -> new epoch */
+    CHECK(cp_watch_state_new_epoch(&s) == CP_OK && s.epoch == 7 && s.last_seq == 0);
+    /* monotonic across boot after clear */
+    CHECK(cp_watch_state_boot(&s, "watch-02", 7) == CP_OK && s.epoch == 8);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && strcmp(argv[1], "--dump") == 0) {
@@ -376,6 +494,7 @@ int main(int argc, char **argv)
     test_chunking();
     test_state();
     test_uuids();
+    test_bond_policy();
     printf("%s: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

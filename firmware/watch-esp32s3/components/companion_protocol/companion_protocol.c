@@ -318,3 +318,38 @@ uint8_t cp_watch_state_next_frame_id(cp_watch_state_t *s)
     s->next_frame_id = (uint8_t)(s->next_frame_id + 1u);
     return id;
 }
+
+bool cp_bond_pairing_allowed(bool bond_stored)
+{
+    return !bond_stored;
+}
+
+cp_store_decision_t cp_bond_store_decision(bool bond_stored, cp_store_event_t event, cp_store_obj_t obj)
+{
+    if (obj == CP_STORE_OBJ_SEC) {
+        /* A stored bond is never evicted to make room for another peer. */
+        return bond_stored ? CP_STORE_REFUSE : CP_STORE_ALLOW;
+    }
+    if (event == CP_STORE_EVENT_OVERFLOW) {
+        /* CCCD/other records: room may be made without touching bonds. */
+        return CP_STORE_MAKE_ROOM;
+    }
+    return CP_STORE_ALLOW;
+}
+
+bool cp_bond_allow_repeat_pairing(void)
+{
+    return false;
+}
+
+cp_pair_result_t cp_bond_pairing_complete(bool was_bonded_before, bool success, bool bonded_now)
+{
+    if (!success || !bonded_now) {
+        return CP_PAIR_RESULT_NONE;
+    }
+    if (was_bonded_before) {
+        /* Should be unreachable: pairing is refused while bonded. Fail closed. */
+        return CP_PAIR_RESULT_REJECT;
+    }
+    return CP_PAIR_RESULT_NEW_BOND;
+}

@@ -46,6 +46,35 @@ Security: LE Secure Connections bonding (`sm_sc=1`, legacy pairing disabled), Ju
 the link is encrypted **and** bonded and the phone is subscribed. Numeric comparison or
 passkey pairing is a follow-up once the watch UI exists.
 
+### Bond protection (review fixes on PR #36)
+
+- **One bond, never evicted.** The watch keeps at most one bond (the owner's phone). The
+  default NimBLE callback `ble_store_util_status_rr` lets a full store proceed and, on
+  overflow, unpairs the oldest peer, so a nearby stranger could pair with Just Works and
+  replace the owner's bond. It is replaced by `store_status()`, which refuses
+  `BLE_STORE_EVENT_FULL` / `BLE_STORE_EVENT_OVERFLOW` for bond key records whenever a bond is
+  stored. The new pairing fails and the stored bond is untouched. Non-bond records (CCCD)
+  are simply not persisted on overflow; no bond is deleted for them.
+- **Repeat pairing is ignored.** `BLE_GAP_EVENT_REPEAT_PAIRING` returns
+  `BLE_GAP_REPEAT_PAIRING_IGNORE`. The stored bond is never deleted there, so a peer that
+  presents the bonded address (possibly spoofed) cannot wipe the owner's bond.
+- **No pairing invitation while bonded.** On connect the watch asks for security only while
+  no bond is stored. While bonded it waits for the bonded phone to restore encryption.
+- **Explicit clear only.** Holding the BOOT button (GPIO0) for 5 seconds calls
+  `companion_watch_clear_bond()`, which disconnects, clears the bond store, starts a new
+  epoch and rotates the device id. After that a new pairing is allowed. This is the only
+  path that deletes the bond.
+- **Connection-slot timeout.** A link that is not bonded and encrypted within 15 seconds is
+  dropped, so a central cannot hold the single connection slot.
+- **Epoch on pair.** When a new bond is stored (detected on the encryption change after
+  NimBLE persists the keys), the watch starts a new epoch and rotates the pairing-scoped
+  device id, matching section 2 ("incremented by the watch on pair or restart").
+- Just Works still has no MITM protection, and the first pairing is open to whoever pairs
+  first. That remains a follow-up.
+- The policy decisions live in the portable core (`cp_bond_*`) and are covered by host tests.
+  The NimBLE integration has not been tested on hardware yet; confirm it during the section 13
+  checks on the watch and Pixel.
+
 ## Wire format
 
 Matches sections 2, 3 and 10 exactly:

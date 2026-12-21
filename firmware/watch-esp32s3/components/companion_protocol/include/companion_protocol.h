@@ -149,6 +149,55 @@ cp_status_t cp_watch_state_next_seq(cp_watch_state_t *s, uint32_t *out_seq);
 /** Hands out the next frame id (0..255, wrapping). */
 uint8_t cp_watch_state_next_frame_id(cp_watch_state_t *s);
 
+
+/* ---- Bond protection policy (portable, host-tested) ----
+ * The watch keeps at most one bond (the owner's phone). Once a bond is stored, no
+ * other peer may create a bond and the bonded peer may not replace it, so a nearby
+ * stranger cannot evict or overwrite the owner's bond. Only an explicit user action
+ * on the watch (companion_ble_clear_bond) removes the bond and re-opens pairing. */
+
+typedef enum {
+    CP_STORE_EVENT_OVERFLOW = 1, /* a record did not fit; NimBLE asks the app to make room */
+    CP_STORE_EVENT_FULL = 2,     /* capacity check before pairing */
+} cp_store_event_t;
+
+typedef enum {
+    CP_STORE_OBJ_SEC = 1,   /* OUR_SEC / PEER_SEC bond keys */
+    CP_STORE_OBJ_OTHER = 2, /* CCCD, CSFC, RPA records, ... */
+} cp_store_obj_t;
+
+typedef enum {
+    CP_STORE_ALLOW = 0,        /* let NimBLE continue */
+    CP_STORE_REFUSE = 1,       /* fail the operation; delete nothing */
+    CP_STORE_MAKE_ROOM = 2,    /* non-bond records only: drop the oldest non-bond record */
+} cp_store_decision_t;
+
+/** True when a new pairing (from any peer) may proceed. */
+bool cp_bond_pairing_allowed(bool bond_stored);
+
+/**
+ * Decides a NimBLE store FULL/OVERFLOW event. Never returns a decision that deletes
+ * a bond: while a bond is stored, security-record growth is refused.
+ */
+cp_store_decision_t cp_bond_store_decision(bool bond_stored, cp_store_event_t event, cp_store_obj_t obj);
+
+/** Repeat pairing from the bonded peer: always ignored, so the stored bond is kept. */
+bool cp_bond_allow_repeat_pairing(void);
+
+typedef enum {
+    CP_PAIR_RESULT_NONE = 0,     /* not a new pairing */
+    CP_PAIR_RESULT_NEW_BOND = 1, /* new bond stored: start a new epoch and rotate device id */
+    CP_PAIR_RESULT_REJECT = 2,   /* bonded while policy forbids it: drop bond and disconnect */
+} cp_pair_result_t;
+
+/**
+ * Classifies a completed pairing attempt.
+ * @param was_bonded_before  a bond was stored before this attempt
+ * @param success            pairing succeeded
+ * @param bonded_now         the link reports bonded after the attempt
+ */
+cp_pair_result_t cp_bond_pairing_complete(bool was_bonded_before, bool success, bool bonded_now);
+
 #ifdef __cplusplus
 }
 #endif

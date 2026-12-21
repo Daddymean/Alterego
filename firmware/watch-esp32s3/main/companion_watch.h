@@ -24,7 +24,8 @@ typedef enum {
 } companion_input_t;
 
 /**
- * Builds and queues one v1 event for the phone. Safe to call from any task.
+ * Builds and sends one v1 event to the phone (directly, not queued). Calls are
+ * serialised by an internal mutex, so it is safe to call from any task.
  * Returns false if the event could not be encoded or the link is not ready.
  */
 bool companion_watch_send(cp_action_type_t type, const char *tap_target, uint32_t acked_seq);
@@ -37,6 +38,21 @@ bool companion_ble_link_ready(void);
 uint16_t companion_ble_link_mtu(void);
 /** Sends one notification packet on the event characteristic. */
 int companion_ble_notify(const uint8_t *packet, uint16_t len);
+/** True when a bond is stored in NimBLE's bond store. */
+bool companion_ble_bond_stored(void);
+/**
+ * Explicit user action on the watch: deletes the stored bond (and CCCD records) so a
+ * new pairing is allowed again. Nothing else ever deletes the owner's bond.
+ */
+int companion_ble_clear_bond(void);
+/** Callback invoked (NimBLE host task) when a new bond has been stored. */
+typedef void (*companion_pairing_cb_t)(void);
+void companion_ble_set_pairing_cb(companion_pairing_cb_t cb);
+
+/** Starts a new epoch and rotates the pairing-scoped device id (after a new bond). */
+void companion_watch_on_new_pairing(void);
+/** Explicit bond clear: clears the bond, then starts a new epoch and rotates the id. */
+int companion_watch_clear_bond(void);
 
 /* ---- Wake word engine (wake_word_engine.c) ---- */
 typedef void (*companion_wake_cb_t)(void);

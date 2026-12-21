@@ -14,8 +14,10 @@
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
+#include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -38,28 +40,102 @@ typedef struct {
 static QueueHandle_t s_input_queue;
 static cp_watch_state_t s_state;
 static nvs_handle_t s_nvs;
-static portMUX_TYPE s_state_lock = portMUX_INITIALIZER_UNLOCKED;
+static SemaphoreHandle_t s_send_lock; /* serialises whole sends: seq, chunking, notify */
 
-/* Loads or creates the pairing-scoped random device id ([A-Za-z0-9], 16 chars). */
-static void load_or_create_device_id(char out[CP_MAX_DEVICE_ID_LEN + 1])
+/* Generates a pairing-scoped random device id ([A-Za-z0-9], 16 chars), without modulo bias. */
+static void generate_device_id(char out[CP_MAX_DEVICE_ID_LEN + 1])
 {
     static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    size_t len = CP_MAX_DEVICE_ID_LEN + 1;
-    if (nvs_get_str(s_nvs, NVS_KEY_DEVICE, out, &len) == ESP_OK && cp_is_valid_device_id(out)) {
-        return;
-    }
+    const uint32_t n = sizeof(alphabet) - 1;          /* 62 */
+    const uint32_t limit = (256u / n) * n;            /* reject bytes that would bias */
     for (int i = 0; i < 16; i++) {
-        out[i] = alphabet[esp_random() % (sizeof(alphabet) - 1)];
+        uint32_t r;
+        do {
+            r = esp_random() & 0xFFu;
+        } while (r >= limit);
+        out[i] = alphabet[r % n];
     }
     out[16] = '\0';
-    nvs_set_str(s_nvs, NVS_KEY_DEVICE, out);
-    nvs_commit(s_nvs);
 }
 
-static void persist_epoch(uint32_t epoch)
+static bool persist_device_id(const char *id)
 {
-    nvs_set_u32(s_nvs, NVS_KEY_EPOCH, epoch);
-    nvs_commit(s_nvs);
+    esp_err_t err = nvs_set_str(s_nvs, NVS_KEY_DEVICE, id);
+    if (err == ESP_OK) {
+        err = nvs_commit(s_nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "persisting device id failed: %s (id will change on next boot)", esp_err_to_name(err));
+        return false;
+    }
+    return true;
+}
+
+/* Loads or creates the pairing-scoped random device id. */
+static void load_or_create_device_id(char out[CP_MAX_DEVICE_ID_LEN + 1])
+{
+    size_t len = CP_MAX_DEVICE_ID_LEN + 1;
+    esp_err_t err = nvs_get_str(s_nvs, NVS_KEY_DEVICE, out, &len);
+    if (err == ESP_OK && cp_is_valid_device_id(out)) {
+        return;
+    }
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGW(TAG, "reading device id failed: %s", esp_err_to_name(err));
+    }
+    generate_device_id(out);
+    persist_device_id(out);
+}
+
+static bool persist_epoch(uint32_t epoch)
+{
+    esp_err_t err = nvs_set_u32(s_nvs, NVS_KEY_EPOCH, epoch);
+    if (err == ESP_OK) {
+        err = nvs_commit(s_nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "persisting epoch %lu failed: %s (epoch may be reused after reboot)",
+                 (unsigned long)epoch, esp_err_to_name(err));
+        return false;
+    }
+    return true;
+}
+
+/* Section 2: epoch is incremented by the watch on pair or restart. Also rotates the
+ * pairing-scoped device id. */
+static void start_new_pairing_scope(const char *why)
+{
+    char new_id[CP_MAX_DEVICE_ID_LEN + 1];
+    if (s_send_lock != NULL) {
+        xSemaphoreTake(s_send_lock, portMAX_DELAY);
+    }
+    cp_status_t st = cp_watch_state_new_epoch(&s_state);
+    if (st == CP_OK) {
+        generate_device_id(new_id);
+        strcpy(s_state.device_id, new_id);
+    }
+    uint32_t epoch = s_state.epoch;
+    if (s_send_lock != NULL) {
+        xSemaphoreGive(s_send_lock);
+    }
+    if (st != CP_OK) {
+        ESP_LOGE(TAG, "new epoch failed: %s", cp_status_str(st));
+        return;
+    }
+    persist_epoch(epoch);
+    persist_device_id(new_id);
+    ESP_LOGI(TAG, "%s: new epoch %lu, device id rotated", why, (unsigned long)epoch);
+}
+
+void companion_watch_on_new_pairing(void)
+{
+    start_new_pairing_scope("paired");
+}
+
+int companion_watch_clear_bond(void)
+{
+    int rc = companion_ble_clear_bond();
+    start_new_pairing_scope("bond cleared");
+    return rc;
 }
 
 /* Sender wall-clock epoch ms. 0 until the RTC/phone sets time; past timestamps are
@@ -80,15 +156,25 @@ bool companion_watch_send(cp_action_type_t type, const char *tap_target, uint32_
     size_t json_len = 0;
     uint8_t frame_id;
 
+    bool ok = false;
+    if (s_send_lock != NULL) {
+        xSemaphoreTake(s_send_lock, portMAX_DELAY);
+    }
     memset(&env, 0, sizeof(env));
-    portENTER_CRITICAL(&s_state_lock);
+
+    /* Check the link before consuming seq/frame id, so disconnected periods do not
+     * use up sequence numbers. */
+    if (!companion_ble_link_ready()) {
+        ESP_LOGI(TAG, "link not ready; event dropped");
+        goto out;
+    }
+
     cp_status_t st = cp_watch_state_next_seq(&s_state, &env.seq);
     frame_id = cp_watch_state_next_frame_id(&s_state);
     env.epoch = s_state.epoch;
-    portEXIT_CRITICAL(&s_state_lock);
     if (st != CP_OK) {
         ESP_LOGW(TAG, "sequence unavailable: %s", cp_status_str(st));
-        return false;
+        goto out;
     }
     env.device_id = s_state.device_id;
     env.timestamp_ms = wall_clock_ms();
@@ -100,11 +186,7 @@ bool companion_watch_send(cp_action_type_t type, const char *tap_target, uint32_
     st = cp_encode_envelope(&env, json, sizeof(json), &json_len);
     if (st != CP_OK) {
         ESP_LOGW(TAG, "encode failed: %s", cp_status_str(st));
-        return false;
-    }
-    if (!companion_ble_link_ready()) {
-        ESP_LOGI(TAG, "link not ready; event dropped");
-        return false;
+        goto out;
     }
 
     cp_chunker_t chunker;
@@ -115,13 +197,20 @@ bool companion_watch_send(cp_action_type_t type, const char *tap_target, uint32_
     }
     uint8_t packet[CP_MAX_PACKET_BYTES];
     size_t packet_len = 0;
+    ok = true;
     while (cp_chunker_next(&chunker, packet, sizeof(packet), &packet_len) == CP_OK) {
         if (companion_ble_notify(packet, (uint16_t)packet_len) != 0) {
             ESP_LOGW(TAG, "notify failed");
-            return false;
+            ok = false;
+            break;
         }
     }
-    return true;
+
+out:
+    if (s_send_lock != NULL) {
+        xSemaphoreGive(s_send_lock);
+    }
+    return ok;
 }
 
 static void on_wake_word(void)
@@ -155,6 +244,45 @@ static void input_task(void *arg)
     }
 }
 
+/* Explicit bond clear: hold the BOOT button (GPIO0, active low) for 5 s.
+ * This is the only path that deletes the owner's bond. */
+#define CLEAR_BOND_GPIO GPIO_NUM_0
+#define CLEAR_BOND_HOLD_MS 5000
+#define CLEAR_BOND_POLL_MS 50
+
+static void clear_bond_button_task(void *arg)
+{
+    (void)arg;
+    const gpio_config_t cfg = {
+        .pin_bit_mask = 1ULL << CLEAR_BOND_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    if (gpio_config(&cfg) != ESP_OK) {
+        ESP_LOGE(TAG, "BOOT button config failed; bond clear unavailable");
+        vTaskDelete(NULL);
+        return;
+    }
+    int held_ms = 0;
+    bool fired = false;
+    for (;;) {
+        if (gpio_get_level(CLEAR_BOND_GPIO) == 0) {
+            held_ms += CLEAR_BOND_POLL_MS;
+            if (!fired && held_ms >= CLEAR_BOND_HOLD_MS) {
+                fired = true;
+                ESP_LOGW(TAG, "BOOT held %d ms: clearing bond", held_ms);
+                companion_watch_clear_bond();
+            }
+        } else {
+            held_ms = 0;
+            fired = false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(CLEAR_BOND_POLL_MS));
+    }
+}
+
 void app_main(void)
 {
     esp_err_t err = nvs_flash_init();
@@ -169,7 +297,12 @@ void app_main(void)
     load_or_create_device_id(device_id);
 
     uint32_t persisted_epoch = 0;
-    nvs_get_u32(s_nvs, NVS_KEY_EPOCH, &persisted_epoch);
+    err = nvs_get_u32(s_nvs, NVS_KEY_EPOCH, &persisted_epoch);
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+        /* Fail closed: starting from an unknown epoch could reuse an old one. */
+        ESP_LOGE(TAG, "reading epoch failed: %s; companion stopped", esp_err_to_name(err));
+        return;
+    }
     cp_status_t st = cp_watch_state_boot(&s_state, device_id, persisted_epoch);
     if (st != CP_OK) {
         ESP_LOGE(TAG, "epoch state failed: %s", cp_status_str(st));
@@ -178,11 +311,28 @@ void app_main(void)
     persist_epoch(s_state.epoch);
     ESP_LOGI(TAG, "companion watch boot, epoch %lu", (unsigned long)s_state.epoch);
 
+    s_send_lock = xSemaphoreCreateMutex();
+    if (s_send_lock == NULL) {
+        ESP_LOGE(TAG, "send mutex creation failed");
+        return;
+    }
+    companion_ble_set_pairing_cb(companion_watch_on_new_pairing);
+
     s_input_queue = xQueueCreate(8, sizeof(companion_input_event_t));
-    xTaskCreate(input_task, "companion_input", 4096, NULL, 5, NULL);
+    if (s_input_queue == NULL) {
+        ESP_LOGE(TAG, "input queue creation failed");
+        return;
+    }
+    if (xTaskCreate(input_task, "companion_input", 4096, NULL, 5, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "input task creation failed");
+        return;
+    }
 
     if (companion_ble_start() != 0) {
         ESP_LOGE(TAG, "BLE start failed");
+    }
+    if (xTaskCreate(clear_bond_button_task, "companion_clear", 3072, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "bond-clear button task creation failed");
     }
     if (companion_wake_word_start(on_wake_word) != 0) {
         ESP_LOGW(TAG, "wake word backend '%s' unavailable", companion_wake_word_backend_name());

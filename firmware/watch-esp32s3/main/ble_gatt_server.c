@@ -17,7 +17,9 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "host/ble_gap.h"
 #include "host/ble_gatt.h"
 #include "host/ble_hs.h"
@@ -43,11 +45,53 @@ static const ble_uuid128_t s_phone_uuid = BLE_UUID128_INIT(
     0x01, 0x10, 0x4c, 0x5a, 0x2d, 0x8b, 0x31, 0x9e, 0x8a, 0x4c, 0x2d, 0x4f, 0x03, 0x00, 0x6a, 0x7b);
 
 static uint8_t s_own_addr_type;
-static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+static volatile uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t s_event_val_handle;
 static volatile bool s_subscribed;
 static volatile bool s_secure;
 static volatile bool s_notify_requested;
+static companion_pairing_cb_t s_pairing_cb;
+static bool s_bonded_at_connect;
+static bool s_new_bond_reported;
+static esp_timer_handle_t s_pairing_timer;
+static SemaphoreHandle_t s_bond_lock; /* serialises bond checks with the explicit clear */
+
+/* Links that are not bonded + encrypted within this time are dropped, so a central
+ * cannot hold the only connection slot (MAX_CONNECTIONS=1) indefinitely. */
+#define PAIRING_TIMEOUT_US (15LL * 1000 * 1000)
+
+static int stored_bond_count(void)
+{
+    int count = 0;
+    if (ble_store_util_count(BLE_STORE_OBJ_TYPE_PEER_SEC, &count) != 0) {
+        return 1; /* fail closed: treat an unreadable store as bonded */
+    }
+    return count;
+}
+
+static bool bond_stored(void)
+{
+    return stored_bond_count() > 0;
+}
+
+static bool link_is_bonded_encrypted(uint16_t conn_handle);
+
+static void pairing_timer_stop(void)
+{
+    if (s_pairing_timer != NULL) {
+        esp_timer_stop(s_pairing_timer);
+    }
+}
+
+static void pairing_timeout(void *arg)
+{
+    (void)arg;
+    uint16_t handle = s_conn_handle;
+    if (handle != BLE_HS_CONN_HANDLE_NONE && !link_is_bonded_encrypted(handle)) {
+        ESP_LOGW(TAG, "dropping link that did not become bonded and encrypted in time");
+        ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
+    }
+}
 
 void ble_store_config_init(void);
 
@@ -163,10 +207,21 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             s_subscribed = false;
             s_notify_requested = false;
             s_secure = false;
-            /* Ask the central to start encryption/bonding (LE Secure Connections). */
-            int rc = ble_gap_security_initiate(s_conn_handle);
-            if (rc != 0) {
-                ESP_LOGW(TAG, "security initiate failed: %d", rc);
+            s_bonded_at_connect = bond_stored();
+            s_new_bond_reported = false;
+            if (s_pairing_timer != NULL) {
+                esp_timer_stop(s_pairing_timer);
+                esp_timer_start_once(s_pairing_timer, PAIRING_TIMEOUT_US);
+            }
+            /* Ask the central to start encryption (bonded phone) or, only while no bond
+             * is stored, bonding. While a bond exists, a stranger is never invited to pair. */
+            if (bond_stored()) {
+                ESP_LOGI(TAG, "bond stored: waiting for the bonded phone to encrypt");
+            } else {
+                int rc = ble_gap_security_initiate(s_conn_handle);
+                if (rc != 0) {
+                    ESP_LOGW(TAG, "security initiate failed: %d", rc);
+                }
             }
         } else {
             advertise();
@@ -174,12 +229,25 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         return 0;
 
     case BLE_GAP_EVENT_DISCONNECT:
+        pairing_timer_stop();
         drop_link_state();
         advertise();
         return 0;
 
     case BLE_GAP_EVENT_ENC_CHANGE:
         s_secure = event->enc_change.status == 0 && link_is_bonded_encrypted(event->enc_change.conn_handle);
+        if (s_secure && !s_bonded_at_connect && !s_new_bond_reported && bond_stored()) {
+            /* The link became bonded although no bond existed when it connected:
+             * a new pairing completed and its keys are stored. */
+            s_new_bond_reported = true;
+            ESP_LOGI(TAG, "new bond stored");
+            if (s_pairing_cb != NULL) {
+                s_pairing_cb();
+            }
+        }
+        if (s_secure) {
+            pairing_timer_stop();
+        }
         s_subscribed = s_secure && s_notify_requested;
         if (!s_secure) {
             s_notify_requested = false;
@@ -198,14 +266,22 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         }
         return 0;
 
-    case BLE_GAP_EVENT_REPEAT_PAIRING: {
-        /* Phone lost its bond: delete ours and let pairing retry. */
-        struct ble_gap_conn_desc desc;
-        if (ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc) == 0) {
-            ble_store_util_delete_peer(&desc.peer_id_addr);
+    case BLE_GAP_EVENT_REPEAT_PAIRING:
+        /* Never delete the stored bond here. This event fires in pairing phase 1, before
+         * the new pairing completes, and the peer address can be spoofed, so deleting now
+         * would let anyone presenting the bonded address wipe the owner's bond. The bond
+         * is removed only by companion_ble_clear_bond() (explicit action on the watch). */
+        (void)cp_bond_allow_repeat_pairing();
+        ESP_LOGW(TAG, "repeat pairing ignored; clear the bond on the watch to re-pair");
+        return BLE_GAP_REPEAT_PAIRING_IGNORE;
+
+    case BLE_GAP_EVENT_PARING_COMPLETE:
+        /* Reported for pairing and for encryption failures. A newly stored bond is
+         * detected in ENC_CHANGE below, after NimBLE has persisted the keys. */
+        if (event->pairing_complete.status != 0) {
+            ESP_LOGW(TAG, "pairing/encryption failed: %d", event->pairing_complete.status);
         }
-        return BLE_GAP_REPEAT_PAIRING_RETRY;
-    }
+        return 0;
 
     case BLE_GAP_EVENT_MTU:
         ESP_LOGI(TAG, "mtu updated: %d", event->mtu.value);
@@ -217,6 +293,53 @@ static int gap_event(struct ble_gap_event *event, void *arg)
 
     default:
         return 0;
+    }
+}
+
+/*
+ * Store status callback. Unlike ble_store_util_status_rr (which returns 0 on FULL and
+ * calls ble_gap_unpair_oldest_peer() on OVERFLOW), this never deletes a bond:
+ *  - security records (bond keys): allowed only while no bond is stored; otherwise the
+ *    operation fails and the existing bond stays.
+ *  - other records (CCCD, ...): on overflow, drop the oldest record of that non-bond type.
+ */
+static int store_status(struct ble_store_status_event *event, void *arg)
+{
+    (void)arg;
+    cp_store_event_t ev;
+    cp_store_obj_t obj;
+    int obj_type;
+
+    if (event->event_code == BLE_STORE_EVENT_OVERFLOW) {
+        ev = CP_STORE_EVENT_OVERFLOW;
+        obj_type = event->overflow.obj_type;
+    } else if (event->event_code == BLE_STORE_EVENT_FULL) {
+        ev = CP_STORE_EVENT_FULL;
+        obj_type = event->full.obj_type;
+    } else {
+        return BLE_HS_EUNKNOWN;
+    }
+    obj = (obj_type == BLE_STORE_OBJ_TYPE_OUR_SEC || obj_type == BLE_STORE_OBJ_TYPE_PEER_SEC)
+              ? CP_STORE_OBJ_SEC
+              : CP_STORE_OBJ_OTHER;
+
+    if (s_bond_lock != NULL) {
+        xSemaphoreTake(s_bond_lock, portMAX_DELAY);
+    }
+    bool stored = bond_stored();
+    if (s_bond_lock != NULL) {
+        xSemaphoreGive(s_bond_lock);
+    }
+    switch (cp_bond_store_decision(stored, ev, obj)) {
+    case CP_STORE_ALLOW:
+        return 0;
+    case CP_STORE_MAKE_ROOM:
+        /* No bond is touched; the non-bond record simply is not persisted. */
+        return BLE_HS_ESTORE_CAP;
+    case CP_STORE_REFUSE:
+    default:
+        ESP_LOGW(TAG, "refusing new bond while a bond is stored");
+        return BLE_HS_ESTORE_CAP;
     }
 }
 
@@ -259,7 +382,7 @@ int companion_ble_start(void)
 
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
-    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
+    ble_hs_cfg.store_status_cb = store_status;
 
     /* LE Secure Connections bonding, no MITM (Just Works) in the scaffold: the watch has
      * no display UI or keypad wired yet. Numeric comparison / passkey is a follow-up. */
@@ -282,6 +405,16 @@ int companion_ble_start(void)
     }
     ble_svc_gap_device_name_set(DEVICE_NAME);
     ble_store_config_init();
+
+    s_bond_lock = xSemaphoreCreateMutex();
+    const esp_timer_create_args_t timer_args = {
+        .callback = pairing_timeout,
+        .name = "companion_pair_to",
+    };
+    if (s_bond_lock == NULL || esp_timer_create(&timer_args, &s_pairing_timer) != ESP_OK) {
+        ESP_LOGE(TAG, "bond lock or pairing timer init failed");
+        return -1;
+    }
 
     nimble_port_freertos_init(host_task);
     return 0;
@@ -314,5 +447,33 @@ int companion_ble_notify(const uint8_t *packet, uint16_t len)
         return -1;
     }
     int rc = ble_gatts_notify_custom(handle, s_event_val_handle, om);
+    return rc == 0 ? 0 : -1;
+}
+
+void companion_ble_set_pairing_cb(companion_pairing_cb_t cb)
+{
+    s_pairing_cb = cb;
+}
+
+bool companion_ble_bond_stored(void)
+{
+    return bond_stored();
+}
+
+int companion_ble_clear_bond(void)
+{
+    /* Explicit user action only. Serialised with the store-status policy. */
+    if (s_bond_lock != NULL) {
+        xSemaphoreTake(s_bond_lock, portMAX_DELAY);
+    }
+    uint16_t handle = s_conn_handle;
+    if (handle != BLE_HS_CONN_HANDLE_NONE) {
+        ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
+    }
+    int rc = ble_store_clear();
+    if (s_bond_lock != NULL) {
+        xSemaphoreGive(s_bond_lock);
+    }
+    ESP_LOGI(TAG, "bond cleared by explicit user action: %d", rc);
     return rc == 0 ? 0 : -1;
 }

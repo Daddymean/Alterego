@@ -284,6 +284,13 @@ Host tests: `firmware/watch-esp32s3/host_test/run_host_tests.sh`.
 - **Wake word:** there is a backend interface with a default `null` backend. The ESP-Skainet
   WakeNet backend is compiled out and is not a dependency.
 - **Scope cuts:** no Lua VM on the watch, no copyleft dependencies, no cloud endpoints.
+- **Bond protection:** the watch keeps one bond and never evicts it. While a bond is stored,
+  new pairing from any other peer is refused (store FULL/OVERFLOW for bond keys fails), and
+  repeat pairing from the bonded peer is ignored, so the stored bond is never deleted by a
+  remote peer, even one presenting the bonded address. The bond is removed only by an
+  explicit action on the watch: hold BOOT (GPIO0) for 5 s. Links that are not bonded and
+  encrypted within 15 s are dropped. A new bond, or an explicit bond clear, starts a new
+  epoch and rotates the pairing-scoped device id (section 2). Not yet verified on hardware.
 
 ### License findings (checked 2026-12-19)
 
