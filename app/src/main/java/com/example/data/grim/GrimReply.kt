@@ -120,19 +120,38 @@ internal class GrimResponsePolicy(earlier: List<String>) {
     // This snapshot belongs only to the current follow-up and its optional repair.
     private val previous = earlier.map(::normalized)
 
+    private fun asciiSpace(c: Char) = c == ' ' || c in '\t'..'\r'
+
+    private inline fun forEachSpaceRun(text: String, visit: (Int, Int) -> Unit) {
+        // Only specialize ASCII. Let the platform regex decide the complete
+        // run for mixed text, including Unicode next to ASCII whitespace.
+        if (text.any { it > '\u007f' }) {
+            val matcher = whitespace.toPattern().matcher(text)
+            while (matcher.find()) visit(matcher.start(), matcher.end())
+            return
+        }
+        var i = 0
+        while (i < text.length) {
+            if (!asciiSpace(text[i])) {
+                i++
+                continue
+            }
+            val start = i++
+            while (i < text.length && asciiSpace(text[i])) i++
+            visit(start, i)
+        }
+    }
+
     private fun normalized(text: String): String {
         val trimmed = text.trim()
         // Keep the platform's whitespace rules. A single ordinary space
         // already has the desired form, so copy only when a run changes.
-        val matcher = whitespace.toPattern().matcher(trimmed)
         var output: StringBuilder? = null
         var from = 0
-        while (matcher.find()) {
-            val start = matcher.start()
-            val end = matcher.end()
-            if (end == start + 1 && trimmed[start] == ' ') continue
-            if (output == null) output = StringBuilder(trimmed.length)
-            output.append(trimmed, from, start).append(' ')
+        forEachSpaceRun(trimmed) { start, end ->
+            if (end == start + 1 && trimmed[start] == ' ') return@forEachSpaceRun
+            val buffer = output ?: StringBuilder(trimmed.length).also { output = it }
+            buffer.append(trimmed, from, start).append(' ')
             from = end
         }
         val spaced = output?.append(trimmed, from, trimmed.length)?.toString() ?: trimmed

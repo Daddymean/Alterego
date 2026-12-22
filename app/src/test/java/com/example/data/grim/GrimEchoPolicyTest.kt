@@ -69,6 +69,39 @@ class GrimEchoPolicyTest {
         assertFalse(policy.echoes(prefix + "closing price"))
     }
 
+    @Test fun asciiRunsPreserveLabelsAndDoNotJoinWords() {
+        val gaps = listOf(" ", "  ", "\t", "\n", "\u000b", "\u000c", "\r", "\r\n  \t")
+        for (left in gaps) for (right in gaps) {
+            val raw = "  Lot" + left + "42" + right + "is not sold. \r\n"
+            val policy = GrimResponsePolicy(listOf(raw))
+            assertTrue(policy.echoes("lot 42 is not sold."))
+            assertFalse(policy.echoes("lot42 is not sold."))
+            assertFalse(policy.echoes("lot 42 is sold."))
+            assertFalse(policy.echoes("lot 42 is not sold!"))
+        }
+    }
+
+    @Test fun variedRunsAndLateUnicodeAgreeWithPlatformRegex() {
+        val whitespace = Regex("""\s+""")
+        fun original(s: String) = s.trim().replace(whitespace, " ").lowercase(Locale.ROOT)
+        val random = Random(721)
+        val gaps = listOf(" ", "\n", " \t ", "\r\n  ", "\u000b", "\u000c", "\u001c", "", "   ")
+        val endings = listOf("", " \t\u00a0  Café", "\r\u2003\n東京", " İΣ", " 📦")
+        repeat(500) { index ->
+            val raw = buildString {
+                repeat(random.nextInt(1, 80)) {
+                    append("Item").append(it).append(gaps.random(random))
+                }
+                append("end").append(endings[index % endings.size])
+            }
+            val expected = original(raw)
+            assertTrue(GrimResponsePolicy(listOf(raw)).echoes(expected))
+            assertTrue(GrimResponsePolicy(listOf(expected)).echoes(raw))
+            val simplified = raw.replace('\u001c', ' ').replace('\u00a0', ' ')
+            assertEquals(expected == original(simplified), GrimResponsePolicy(listOf(raw)).echoes(simplified))
+        }
+    }
+
     @Test fun matchesOriginalRuleForMixedWhitespaceAndUnicode() {
         val whitespace = Regex("""\s+""")
         fun normalized(s: String) = s.trim().replace(whitespace, " ").lowercase(Locale.ROOT)

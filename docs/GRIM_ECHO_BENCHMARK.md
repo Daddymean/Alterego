@@ -135,3 +135,59 @@ tests compare results against the previous expression, including ASCII
 controls, Unicode separators, case folding and long nearly unchanged strings.
 No timing threshold gates CI. This does not estimate retained memory,
 battery use, model quality or real conversation latency.
+
+## ASCII whitespace runs on December 22, 2026
+
+With both #38 and #39 on main, a timing probe on `8647d9e` measured
+205 µs in `GrimResponsePolicy.normalized` during a 246 µs long filtered
+turn. Trimming and finding or collapsing whitespace took 168 µs of that.
+The same probe on the candidate measured 76 µs in normalization, including
+46 µs in spacing, out of 109 µs. These separate instrumented runs are
+useful for locating work. The table below uses uninstrumented production code.
+
+For trimmed ASCII text, walk runs of space and code points 9 through 13
+directly, including repeated spaces, tabs and line breaks. Keep the lazy
+builder from #39. If any non-ASCII character is present, the original regex
+handles the entire text so runs can cross script and separator boundaries.
+Both paths still lowercase the whole result with Locale.ROOT. The policy
+compares temporary keys only. It never rewrites the actual answer.
+
+### Reproduction and limits
+
+Use the two Gradle methods in the December 21 section. For the baseline,
+copy only the new `GrimFollowUpBenchmarkTest.kt` into a separate checkout
+of `8647d9e`. The whitespace fixture adds an 80-character setting, numbered
+checklists with indentation and blank lines, and a checklist ending in
+“café” to exercise the fallback after a long ASCII prefix. These are
+synthetic workloads. No chats, model calls or device statistics are inputs.
+
+Five fresh JVMs per revision using the standalone JDK 21 setup above.
+The run order was AB, BA, AB, BA, BA with A as main. Each JVM ran
+`benchmarkEchoWhitespace` before `benchmarkEchoChecks`. Each cell is the
+median of five medians, each from 51 measured scripted turns after 250
+warmups for whitespace or 100 for the earlier echo cases.
+
+| Case | Prose | Elapsed µs before → after | Thread CPU µs before → after | Thread bytes allocated before → after |
+|---|---:|---:|---:|---:|
+| Filtered | 240 | 26 → 19 | 27 → 19 | 42,536 → 40,664 |
+| Filtered | 1,200 | 90 → 55 | 91 → 55 | 77,176 → 75,304 |
+| Filtered | 2,400 | 182 → 98 | 184 → 99 | 105,672 → 103,800 |
+| Filtered | 4,600 | 332 → 175 | 334 → 177 | 143,008 → 141,136 |
+| Direct | 4,600 | 9 → 9 | 9 → 9 | 24,152 → 24,152 |
+| Checklist | 80 | 14 → 11 | 14 → 11 | 35,184 → 33,312 |
+| Checklist | 1,200 | 93 → 57 | 94 → 57 | 99,200 → 97,328 |
+| Checklist | 4,600 | 410 → 179 | 411 → 180 | 222,944 → 221,072 |
+| Mixed spaces and tabs | 4,600 | 744 → 577 | 577 → 509 | 224,488 → 222,616 |
+| Mixed scripts | 80 | 17 → 18 | 17 → 18 | 52,568 → 52,568 |
+| Mixed scripts | 1,200 | 116 → 129 | 116 → 130 | 149,072 → 149,072 |
+| Mixed scripts | 4,600 | 552 → 672 | 548 → 627 | 298,480 → 298,480 |
+| Late Unicode | 1,200 | 89 → 96 | 89 → 97 | 99,200 → 99,200 |
+| Late Unicode | 4,600 | 379 → 360 | 380 → 361 | 222,944 → 222,944 |
+
+The 4,600-character filtered elapsed medians ranged from 297–716 µs before
+and 162–180 µs after. Mixed scripts slowed down, with ranges of 432–813
+and 507–793 µs. The extra ASCII check can add work on the fallback path.
+Host load and compilation affected timings, particularly early cases.
+The bytes count allocation traffic only. Peak and retained memory, battery,
+Android runtime performance, model quality and real usage frequency remain
+unmeasured.
