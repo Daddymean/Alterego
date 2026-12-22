@@ -32,6 +32,43 @@ class GrimEchoPolicyTest {
         assertFalse(GrimResponsePolicy(listOf("Later answer.")).echoes("Earlier answer."))
     }
 
+    @Test fun singleSpaceProseKeepsCaseFoldingOrderAndPunctuation() {
+        val policy = GrimResponsePolicy(listOf("  Sell LOT 42 for $50.  "))
+        assertTrue(policy.echoes("sell lot 42 for $50."))
+        assertTrue(policy.echoes("Sell  lot\t42\r\nfor $50."))
+        assertFalse(policy.echoes("Sell lot 42 for $50?"))
+        assertFalse(policy.echoes("Sell 42 lot for $50."))
+        assertFalse(policy.echoes("Do not sell lot 42 for $50."))
+    }
+
+    @Test fun spacingMatchesOriginalRuleAcrossAsciiAndUnicodeBoundaries() {
+        val whitespace = Regex("""\s+""")
+        fun original(s: String) = s.trim().replace(whitespace, " ").lowercase(Locale.ROOT)
+        val separators = (0..127).map { it.toChar().toString() } + listOf(
+            "", "   ", "\r\n", "\u0085", "\u00a0", "\u2003", "\u2028", "\u2029", "\u3000",
+            "\u200b", "📦", "İ", "ΟΣ", "中", "a  b"
+        )
+        for (sep in separators) {
+            val value = "  Left" + sep + "Right  "
+            val policy = GrimResponsePolicy(listOf(value))
+            for (candidate in listOf("left right", "leftright", original(value), value)) {
+                val expected = original(value) == original(candidate)
+                assertEquals("separator=" + sep.toCharArray().map { it.code },
+                    expected, policy.echoes(candidate))
+                assertEquals(expected, GrimResponsePolicy(listOf(candidate)).echoes(value))
+            }
+        }
+    }
+
+    @Test fun lateWhitespaceStillCollapsesAfterLongPlainPrefix() {
+        val prefix = "Check lot 42. ".repeat(330).trimEnd()
+        val policy = GrimResponsePolicy(listOf("$prefix closing price"))
+        for (gap in listOf("  ", "\n", "\t ", "\r\n  ")) {
+            assertTrue(policy.echoes(prefix + gap + "closing price"))
+        }
+        assertFalse(policy.echoes(prefix + "closing price"))
+    }
+
     @Test fun matchesOriginalRuleForMixedWhitespaceAndUnicode() {
         val whitespace = Regex("""\s+""")
         fun normalized(s: String) = s.trim().replace(whitespace, " ").lowercase(Locale.ROOT)

@@ -131,6 +131,42 @@ class GrimFollowUpBenchmarkTest {
         }
     }
 
+    @Test fun benchmarkEchoWhitespace() {
+        assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
+        runBlocking {
+            val sentence = "Check comparable sales before choosing a bid. "
+            for (length in listOf(4600, 1200, 240)) {
+                val plain = sentence.repeat(110).take(length).trimEnd()
+                val inputs = mapOf(
+                    "single" to plain,
+                    "mixed" to plain.replace("sales before", "sales\t  before"),
+                    "unicode" to plain.replace("sales", "ventes 東京"),
+                    "lateBreak" to "$plain\nnext",
+                    "noSpaces" to "a".repeat(length)
+                )
+                for ((kind, text) in inputs) {
+                    // Bound all forms to the same prose limit before adding labels.
+                    val body = text.take(length + 5)
+                    fun answer(id: Int) = "Lot $id. $body."
+                    val question = " What is the fee?"
+                    val history = List(6) { GrimExchange("Task $it", answer(it) + question) }
+                    val first = answer(6) + question
+                    val repair = answer(7)
+                    val performance = GrimPerformance()
+                    measure("prose=$length spacing=$kind", 250, repair) {
+                        var calls = 0
+                        val result = generateGrimReply(history, "Go deeper", performance = performance) {
+                            calls++
+                            if (it.step == GrimStep.REPAIR) repair else first
+                        }
+                        check(calls == 2)
+                        result
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun measure(label: String, warmup: Int, expected: String, turn: suspend () -> String) {
         val clock = ManagementFactory.getThreadMXBean()
         val hasCpu = clock.isCurrentThreadCpuTimeSupported && clock.isThreadCpuTimeEnabled

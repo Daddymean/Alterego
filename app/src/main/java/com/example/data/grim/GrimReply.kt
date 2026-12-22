@@ -120,8 +120,24 @@ internal class GrimResponsePolicy(earlier: List<String>) {
     // This snapshot belongs only to the current follow-up and its optional repair.
     private val previous = earlier.map(::normalized)
 
-    private fun normalized(text: String): String =
-        text.trim().replace(whitespace, " ").lowercase(Locale.ROOT)
+    private fun normalized(text: String): String {
+        val trimmed = text.trim()
+        // Keep the platform's whitespace rules. A single ordinary space
+        // already has the desired form, so copy only when a run changes.
+        val matcher = whitespace.toPattern().matcher(trimmed)
+        var output: StringBuilder? = null
+        var from = 0
+        while (matcher.find()) {
+            val start = matcher.start()
+            val end = matcher.end()
+            if (end == start + 1 && trimmed[start] == ' ') continue
+            if (output == null) output = StringBuilder(trimmed.length)
+            output.append(trimmed, from, start).append(' ')
+            from = end
+        }
+        val spaced = output?.append(trimmed, from, trimmed.length)?.toString() ?: trimmed
+        return spaced.lowercase(Locale.ROOT)
+    }
 
     fun echoes(answer: String): Boolean {
         val current = normalized(answer)
