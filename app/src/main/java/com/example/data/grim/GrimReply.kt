@@ -57,22 +57,53 @@ private fun filterHistoryQuestions(answer: String): String {
 
 private const val QUESTION_SIMILARITY_THRESHOLD = 0.70
 
-internal fun isRepeated(candidate: String, prior: List<Set<String>>): Boolean {
-    val current = words(candidate)
-    if (current.isEmpty()) return false
-    return prior.any { older ->
+internal class GrimQuestionHistory(
+    private val prior: List<Set<String>>,
+    multipleQuestions: Boolean
+) {
+    // Only prepare masks when there are enough comparisons to reuse them.
+    private val masks = if (multipleQuestions && prior.size >= 16) {
+        LongArray(prior.size) { mask(prior[it]) }
+    } else null
+
+    private fun mask(tokens: Set<String>): Long {
+        var bits = 0L
+        for (token in tokens) bits = bits or (1L shl (token.hashCode() and 63))
+        return bits
+    }
+
+    fun isRepeated(candidate: String): Boolean {
+        val current = words(candidate)
+        if (current.isEmpty()) return false
+        val bits = if (masks == null) 0L else mask(current)
+        for (i in prior.indices) {
+            val older = prior[i]
+            if (masks != null) {
+                // Each differing bit proves at least one unshared word. For sum S
+                // of set sizes and D unshared words, Jaccard = (S-D)/(S+D).
+                // At 0.70 we need 17D <= 3S. Collisions can only hide misses,
+                // so every surviving pair still uses the exact comparison.
+                val misses = (bits xor masks[i]).countOneBits()
+                if (17 * misses > 3 * (current.size + older.size)) continue
+            }
+            if (matches(current, older)) return true
+        }
+        return false
+    }
+
+    private fun matches(current: Set<String>, older: Set<String>): Boolean {
         val smaller = if (current.size <= older.size) current else older
         val larger = if (current.size <= older.size) older else current
-        if (smaller.size < 4) return@any current == older
+        if (smaller.size < 4) return current == older
 
         // Even a complete subset cannot exceed this Jaccard score.
-        if (smaller.size.toDouble() / larger.size < QUESTION_SIMILARITY_THRESHOLD) return@any false
+        if (smaller.size.toDouble() / larger.size < QUESTION_SIMILARITY_THRESHOLD) return false
         // With at most five distinct words, one miss caps the score at
         // 4/6, below 0.70. Full containment passes the size check above.
-        if (smaller.size <= 5) return@any smaller.all { it in larger }
+        if (smaller.size <= 5) return smaller.all { it in larger }
         val shared = smaller.count { it in larger }
         val unionSize = current.size + older.size - shared
-        shared.toDouble() / unionSize >= QUESTION_SIMILARITY_THRESHOLD
+        return shared.toDouble() / unionSize >= QUESTION_SIMILARITY_THRESHOLD
     }
 }
 
@@ -139,8 +170,10 @@ internal suspend fun generateGrimReply(
         }
     }
     fun withoutRepeated(response: String): String {
-        if ('?' !in response || prior.isEmpty()) return response
-        return removeGrimQuestions(response) { isRepeated(it, prior) }
+        val firstMark = response.indexOf('?')
+        if (firstMark < 0 || prior.isEmpty()) return response
+        val questions = GrimQuestionHistory(prior, response.indexOf('?', firstMark + 1) >= 0)
+        return removeGrimQuestions(response) { questions.isRepeated(it) }
     }
     val priorAnswers = if (plan.followUp) history.takeLast(3).mapNotNull { turn ->
         turn.reply.takeUnless { it == GRIM_DEPTH_LIMIT_MESSAGE }

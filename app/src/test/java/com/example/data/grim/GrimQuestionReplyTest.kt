@@ -38,6 +38,22 @@ class GrimQuestionReplyTest {
         }
     }
 
+    @Test fun denseHistoryKeepsFreshQuestionsWhenRepairFails() = runTest {
+        val history = List(6) { index ->
+            GrimExchange("Task $index", "Lot $index? Which size? A b c d e?")
+        } + GrimExchange("Recent", "Can the buyer return a damaged item today?")
+        val steps = mutableListOf<GrimStep>()
+        val result = generateGrimReply(history, "Explain.", performance = GrimPerformance()) {
+            steps += it.step
+            if (it.step == GrimStep.REPAIR) error("Synthetic repair failure")
+            "Lot 0? Á b c d e? Can the buyer return a damaged item next week? Which size?"
+        }
+        // Lot 0 is outside the six-turn window. Á collides with A in the mask.
+        // The return question is at exactly 7/10 and the size question is an exact repeat.
+        assertEquals("Lot 0? Á b c d e?", result)
+        assertEquals(listOf(GrimStep.GENERATE, GrimStep.REPAIR), steps)
+    }
+
     @Test fun statementFollowUpDoesNotLoadSixTurnsForHistoricalQuestions() = runTest {
         val history = object : AbstractList<GrimExchange>() {
             override val size = 8

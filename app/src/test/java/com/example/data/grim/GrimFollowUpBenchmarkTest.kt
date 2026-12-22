@@ -12,6 +12,40 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class GrimFollowUpBenchmarkTest {
+    // Include preparation and the six-turn history in every timed invocation.
+    @Test fun benchmarkDenseSimilarity() {
+        assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
+        runBlocking {
+            for (n in listOf(60, 20, 3, 1)) {
+                for (kind in listOf("five", "six", "single", "repeat")) {
+                    fun questions(turn: Int, count: Int = n) = (1..count).joinToString(" ") {
+                        if (kind == "six") "Can lot$turn item$it sell in area$turn?"
+                        else "Can lot$turn item$it sell locally?"
+                    }
+                    val history = List(6) { GrimExchange("Task $it", "Answer $it. " + questions(it)) }
+                    val repeated = kind == "repeat"
+                    val reply = "Check the label. " + when (kind) {
+                        "single" -> questions(7, 1)
+                        "repeat" -> questions(0)
+                        else -> questions(7)
+                    }
+                    val repair = "Compare recent sales."
+                    val performance = GrimPerformance()
+                    measure("kind=$kind priorPerTurn=$n", if (n >= 20) 1000 else 300,
+                        if (repeated) repair else reply) {
+                        var calls = 0
+                        val result = generateGrimReply(history, "Go deeper", performance = performance) {
+                            calls++
+                            if (it.step == GrimStep.REPAIR) repair else reply
+                        }
+                        check(calls == if (repeated) 2 else 1)
+                        result
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun benchmarkFollowUp() {
         assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
         runBlocking {

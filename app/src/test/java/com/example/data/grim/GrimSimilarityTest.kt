@@ -9,6 +9,43 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class GrimSimilarityTest {
+    private fun isRepeated(candidate: String, prior: List<Set<String>>) =
+        GrimQuestionHistory(prior, multipleQuestions = true).isRepeated(candidate)
+
+    @Test fun denseHistorySkipsImpossiblePairsWithoutProbingIndividualWords() {
+        val tokens = setOf("a", "b", "c", "d", "e")
+        var probes = 0
+        val counted = object : AbstractSet<String>() {
+            override val size get() = tokens.size
+            override fun iterator() = tokens.iterator()
+            override fun contains(element: String): Boolean {
+                probes++
+                return element in tokens
+            }
+        }
+        val history = GrimQuestionHistory(List(60) { counted }, multipleQuestions = true)
+        assertFalse(history.isRepeated("u v w x y?"))
+        assertEquals(0, probes)
+        assertTrue(history.isRepeated("a b c d e?"))
+        assertTrue(probes > 0)
+    }
+
+    @Test fun collidingMasksStillRequireExactChecks() {
+        // The low six bits are identical for 'a' and 'á'.
+        val history = GrimQuestionHistory(List(20) { setOf("a", "b", "c", "d", "e") }, true)
+        assertFalse(history.isRepeated("á b c d e?"))
+        assertTrue(history.isRepeated("e d c b a?"))
+        assertTrue(history.isRepeated("e d c b a f?"))
+        assertFalse(history.isRepeated("📦?"))
+    }
+
+    @Test fun denseHistoryKeepsTheInclusiveBoundaryAndLateMatches() {
+        val older = setOf("a", "b", "c", "d", "e", "f", "g", "h")
+        val history = GrimQuestionHistory(List(60) { setOf("other$it") } + listOf(older), true)
+        assertTrue(history.isRepeated("a b c d e f g i j?"))
+        assertFalse(history.isRepeated("a b c d e f g i j k?"))
+    }
+
     @Test fun exactShortQuestionsAndInclusiveThreshold() {
         val short = listOf(setOf("how", "much"))
         assertTrue(isRepeated("MUCH, how much?", short))
@@ -32,7 +69,10 @@ class GrimSimilarityTest {
                 current == older || (minOf(current.size, older.size) >= 4 &&
                     (current intersect older).size.toDouble() / (current union older).size >= 0.70)
             }
-            assertEquals(expected, isRepeated(current.joinToString(" ") + "?", prior))
+            val question = current.joinToString(" ") + "?"
+            assertEquals(expected, isRepeated(question, prior))
+            // Exercise the dense path against the same reference rule.
+            assertEquals(expected, isRepeated(question, List(16) { emptySet<String>() } + prior))
         }
     }
 
@@ -94,7 +134,9 @@ class GrimSimilarityTest {
                 for (shared in 0..minOf(a, b)) {
                     val older = (1..b).map { if (it <= shared) "t$it" else "other$it" }.toSet()
                     val expected = shared.toDouble() / (a + b - shared) >= 0.70
-                    assertEquals("a=$a b=$b shared=$shared", expected, isRepeated(candidate, listOf(older)))
+                    val label = "a=$a b=$b shared=$shared"
+                    assertEquals(label, expected, isRepeated(candidate, listOf(older)))
+                    assertEquals(label, expected, isRepeated(candidate, List(16) { older }))
                 }
             }
         }
@@ -109,7 +151,8 @@ class GrimSimilarityTest {
         fun bytes() = memory?.currentThreadAllocatedBytes ?: 0L
         fun cpu() = if (hasCpu) clock.currentThreadCpuTime else 0L
         fun measure(label: String, n: Int, expected: Int, candidates: List<String>, prior: List<Set<String>>) {
-            fun runFixture() = candidates.count { isRepeated(it, prior) }
+            val history = GrimQuestionHistory(prior, multipleQuestions = true)
+            fun runFixture() = candidates.count { history.isRepeated(it) }
             repeat(if (n == 60) 150 else 75) { check(runFixture() == expected) }
             val elapsed = LongArray(31)
             val threadCpu = LongArray(31)

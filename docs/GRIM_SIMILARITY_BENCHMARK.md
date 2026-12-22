@@ -7,7 +7,73 @@ sets per comparison, count shared words in the smaller set and calculate
 the union size as the sum of both sizes minus the shared count. Even perfect
 containment cannot match when the smaller-to-larger size ratio is below 0.70.
 
+## Dense question matching, December 20, 2026
+
+After #34, comparing candidate questions to six prior replies still dominated
+the dense fixture. At 60 questions per reply, a complete miss can visit
+21,600 pairs. The new filter computes a 64-bit mask of the distinct words
+in each question when a response contains multiple question marks and the
+history has at least 16 questions. It is local to that filtering pass.
+
+Every bit present in exactly one mask requires at least one unshared word.
+For total word-set size S and symmetric difference D, the Jaccard ratio is
+(S − D)/(S + D). A match at 0.70 requires 17D ≤ 3S. Reject only when even
+the lower bound on D from counting differing bits violates this inequality.
+A collision can hide differences. The exact comparator decides all survivors,
+including short questions. Keep this bound in sync with the 0.70 threshold.
+
+### Reproduce the full scripted turn
+
+With JDK 21 and the project Android SDK, use the following command. To test
+the parent, copy just the revised `app/src/test/java/com/example/data/grim/GrimFollowUpBenchmarkTest.kt`
+into a separate checkout of `fe093a3` and run the same method.
+
+```sh
+GRIM_BENCHMARK=1 bash gradlew :app:testDebugUnitTest --rerun-tasks \
+  --tests 'com.example.data.grim.GrimFollowUpBenchmarkTest.benchmarkDenseSimilarity' --info
+```
+
+Each of six replies has N questions. Five and six use N new questions with
+five or six distinct words respectively. Single uses one new question.
+Repeat reuses the first turn's questions and asserts that repair takes place.
+Each timed invocation includes preparation, comparison and scripted generation.
+Output and call counts are checked. No model, conversations or device input.
+
+### Host measurements
+
+Medians of five fresh JVM medians per revision, interleaving revisions. There
+are 51 samples after 1,000 warmups at N ≥ 20 or 300 for smaller fixtures.
+OpenJDK 21, Kotlin 2.2.10, JUnit 4 and a 512 MiB heap limit. The standalone
+harness used the benchmark method without Robolectric annotations, a stub
+Android process CPU clock, JVM JSON, the exchange definition and the production
+truncation helper. The CPU and allocation counters are independent JVM thread
+counters. Results on Gradle or ART may differ.
+
+| Case | N | Elapsed µs before → after | Thread CPU µs before → after | Thread bytes allocated before → after |
+|---|---:|---:|---:|---:|
+| Five | 60 | 680 → 349 | 683 → 351 | 552,440 → 564,928 |
+| Six | 60 | 1,377 → 385 | 1,381 → 392 | 592,808 → 604,368 |
+| Single | 60 | 230 → 249 | 233 → 251 | 487,656 → 487,680 |
+| Repeat | 60 | 314 → 298 | 317 → 302 | 566,464 → 578,024 |
+| Five | 20 | 123 → 99 | 124 → 99 | 202,816 → 206,464 |
+| Six | 20 | 216 → 109 | 217 → 109 | 215,000 → 219,112 |
+| Single | 20 | 78 → 80 | 79 → 81 | 180,440 → 180,616 |
+| Repeat | 20 | 94 → 96 | 95 → 97 | 211,704 → 215,584 |
+| Five | 3 | 18 → 18 | 18 → 18 | 40,040 → 40,648 |
+| Five | 1 | 8 → 8 | 8 → 9 | 21,360 → 21,376 |
+
+At N = 60 the six-word elapsed medians ranged from 1,309–1,448 µs before
+and 385–396 µs after. Single skipped mask preparation but still regressed,
+with ranges of 213–250 and 227–535 µs. Mask preparation costs temporary
+allocations and may be wasted on early matches or heavily overlapping masks.
+Allocation totals do not measure retained or peak heap. No device inference,
+battery use or workload frequency was measured.
+
 ## Run the synthetic fixture
+
+For the historical comparisons below use the tests from `fe093a3` when
+copying files to older checkouts. The current isolated microbenchmark
+prepares the history masks outside its timer.
 
 Use the project Android SDK and JDK 21. From the repository root run
 
