@@ -10,6 +10,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
@@ -118,6 +119,9 @@ internal class AndroidCompanionBleTransport(
     private var receiverRegistered: Boolean = false
     private var scanTimeoutJob: Job? = null
     private var reconnectJob: Job? = null
+    private var phoneCharWritable: Boolean = false
+    private val downlinkWriter = CompanionDownlinkWriter(epoch = 1L)
+    private val downlinkQueue = CompanionDownlinkWriteQueue()
 
     private val adapterStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -170,6 +174,7 @@ internal class AndroidCompanionBleTransport(
                 publishState()
                 requestMtuOrDiscover(gatt)
             } else {
+                resetDownlink()
                 closeGattSafely(gatt)
                 val delayMs = session.onDisconnectedOrFailed()
                 publishState()
@@ -196,6 +201,11 @@ internal class AndroidCompanionBleTransport(
             val characteristic = service?.getCharacteristic(COMPANION_EVENT_CHAR_UUID)
             val hasNotify = characteristic != null &&
                 (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
+            val phoneChar = service?.getCharacteristic(COMPANION_PHONE_CHAR_UUID)
+            synchronized(lock) {
+                phoneCharWritable = phoneChar != null &&
+                    (phoneChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
+            }
 
             if (!session.onServicesDiscovered(address, hasNotify) || characteristic == null) {
                 handleGattFailure(gatt)
@@ -251,6 +261,16 @@ internal class AndroidCompanionBleTransport(
                 bytes = raw.copyOf(),
             )
             _outcomes.tryEmit(outcome)
+        }
+        @Suppress("DEPRECATION")
+        override fun onCharacteristicWrite(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int,
+        ) {
+            if (characteristic.uuid != COMPANION_PHONE_CHAR_UUID) return
+            val more = downlinkQueue.onWriteComplete(status == BluetoothGatt.GATT_SUCCESS)
+            if (more) writeNextDownlinkChunk()
         }
     }
 
@@ -505,7 +525,59 @@ internal class AndroidCompanionBleTransport(
         }
     }
 
+    /**
+     * Queues a phone-to-watch message (state / reply / supersede) for the connected watch.
+     * [watchDeviceId] is the watch's pairing-scoped device id (learned from its events).
+     * Returns false if not connected, the phone characteristic is missing, or the message is invalid.
+     * Uses BLUETOOTH_CONNECT only (already declared); no new permissions.
+     */
+    fun sendToWatch(watchDeviceId: String, message: CompanionDownlinkMessage): Boolean {
+        val st = session.state()
+        if (st !is CompanionBleSession.State.Connected) return false
+        synchronized(lock) {
+            if (!phoneCharWritable || activeGatt == null) return false
+        }
+        val packets = downlinkWriter.build(watchDeviceId, message, System.currentTimeMillis(), st.mtu) ?: return false
+        if (!downlinkQueue.enqueue(packets)) return false
+        writeNextDownlinkChunk()
+        return true
+    }
+
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private fun writeNextDownlinkChunk() {
+        val packet = downlinkQueue.nextToWrite() ?: return
+        val gatt: BluetoothGatt?
+        synchronized(lock) { gatt = activeGatt }
+        val chr = gatt?.getService(COMPANION_SERVICE_UUID)?.getCharacteristic(COMPANION_PHONE_CHAR_UUID)
+        if (gatt == null || chr == null || !CompanionBlePermissions.hasConnectPermission(appContext)) {
+            downlinkQueue.onWriteComplete(false)
+            return
+        }
+        val started = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                gatt.writeCharacteristic(chr, packet, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) ==
+                    BluetoothStatusCodes.SUCCESS
+            } else {
+                chr.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                chr.value = packet
+                gatt.writeCharacteristic(chr)
+            }
+        } catch (_: SecurityException) {
+            false
+        }
+        if (!started) {
+            downlinkQueue.onWriteComplete(false)
+        }
+    }
+
+    private fun resetDownlink() {
+        downlinkQueue.reset()
+        synchronized(lock) { phoneCharWritable = false }
+    }
+
     private fun handleGattFailure(gatt: BluetoothGatt) {
+        resetDownlink()
         closeGattSafely(gatt)
         val delayMs = session.onDisconnectedOrFailed()
         publishState()
@@ -530,6 +602,7 @@ internal class AndroidCompanionBleTransport(
     }
 
     private fun teardownLinkAndJobs() {
+        resetDownlink()
         scanTimeoutJob?.cancel()
         scanTimeoutJob = null
         reconnectJob?.cancel()

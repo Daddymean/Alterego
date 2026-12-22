@@ -54,6 +54,15 @@ void companion_watch_on_new_pairing(void);
 /** Explicit bond clear: clears the bond, then starts a new epoch and rotates the id. */
 int companion_watch_clear_bond(void);
 
+/* ---- Phone -> watch receiver (companion_downlink_app.c) ---- */
+void companion_downlink_init(void);
+/** Clears reassembly, ordering state and the current screen (disconnect, new pairing, bond clear). */
+void companion_downlink_reset(void);
+/** Handles one GATT write packet on 7b6a0003. */
+void companion_downlink_on_write(const uint8_t *packet, size_t len, bool link_secured);
+/** Copies the current pairing-scoped device id (NUL-terminated). */
+void companion_watch_device_id(char out[CP_MAX_DEVICE_ID_LEN + 1]);
+
 /* ---- Wake word engine (wake_word_engine.c) ---- */
 typedef void (*companion_wake_cb_t)(void);
 /** Starts the configured wake-word backend. Returns 0 on success, non-zero if unavailable. */

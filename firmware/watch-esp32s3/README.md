@@ -39,7 +39,7 @@ The "BLE GATT client" wording in the task refers to the phone side of the link.
 | Characteristic | UUID | Watch behaviour |
 | --- | --- | --- |
 | Watch → Phone event | `7b6a0002-4f2d-4c8a-9e31-8b2d5a4c1001` | `NOTIFY`; CCCD writes require encryption (`NOTIFY_INDICATE_ENC`) |
-| Phone → Watch (reserved) | `7b6a0003-4f2d-4c8a-9e31-8b2d5a4c1001` | `WRITE`, encrypted only; writes are accepted and discarded until the phone→watch schema is defined |
+| Phone → Watch | `7b6a0003-4f2d-4c8a-9e31-8b2d5a4c1001` | `WRITE`, encrypted only; framed `state` / `reply` / `supersede` messages (docs/COMPANION_PROTOCOL.md section 15) |
 
 Security: LE Secure Connections bonding (`sm_sc=1`, legacy pairing disabled), Just Works
 (`sm_mitm=0`) because no display/keypad UI is wired yet. Notifications are sent only while
@@ -156,3 +156,12 @@ nothing. The optional esp-sr backend compiles only with `CONFIG_COMPANION_WAKE_W
 until ES7210 capture is wired. **Keith needs to decide** whether the ESPRESSIF MIT License is
 acceptable for this project (the watch is an ESP32-S3, an Espressif product, which is the use
 the license grants).
+
+### Phone → watch receiver
+
+`components/companion_protocol/companion_downlink.c` reassembles, strictly decodes and validates
+phone → watch messages and dispatches them to a sink (display state, reply text, supersede, and an
+optional haptic cue on a final reply). `main/companion_downlink_app.c` wires it to the GATT write
+handler; the display and haptic actuator are stubs until those drivers are wired. Host tests:
+`host_test/run_host_tests.sh` (includes `main.c` compiled against stub ESP-IDF headers to check
+that `companion_watch_send()` releases its mutex on `cp_chunker_init()` failure).

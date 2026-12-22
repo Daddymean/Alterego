@@ -25,6 +25,7 @@
 #include <sys/time.h>
 
 #include "companion_protocol.h"
+#include "companion_downlink.h"
 #include "companion_watch.h"
 
 static const char *TAG = "companion_main";
@@ -124,6 +125,7 @@ static void start_new_pairing_scope(const char *why)
     persist_epoch(epoch);
     persist_device_id(new_id);
     ESP_LOGI(TAG, "%s: new epoch %lu, device id rotated", why, (unsigned long)epoch);
+    companion_downlink_reset();
 }
 
 void companion_watch_on_new_pairing(void)
@@ -193,7 +195,7 @@ bool companion_watch_send(cp_action_type_t type, const char *tap_target, uint32_
     st = cp_chunker_init(&chunker, json, json_len, frame_id, companion_ble_link_mtu());
     if (st != CP_OK) {
         ESP_LOGW(TAG, "framing failed: %s", cp_status_str(st));
-        return false;
+        goto out; /* releases s_send_lock */
     }
     uint8_t packet[CP_MAX_PACKET_BYTES];
     size_t packet_len = 0;
@@ -317,6 +319,7 @@ void app_main(void)
         return;
     }
     companion_ble_set_pairing_cb(companion_watch_on_new_pairing);
+    companion_downlink_init();
 
     s_input_queue = xQueueCreate(8, sizeof(companion_input_event_t));
     if (s_input_queue == NULL) {
@@ -336,5 +339,16 @@ void app_main(void)
     }
     if (companion_wake_word_start(on_wake_word) != 0) {
         ESP_LOGW(TAG, "wake word backend '%s' unavailable", companion_wake_word_backend_name());
+    }
+}
+
+void companion_watch_device_id(char out[CP_MAX_DEVICE_ID_LEN + 1])
+{
+    if (s_send_lock != NULL) {
+        xSemaphoreTake(s_send_lock, portMAX_DELAY);
+    }
+    strcpy(out, s_state.device_id);
+    if (s_send_lock != NULL) {
+        xSemaphoreGive(s_send_lock);
     }
 }
