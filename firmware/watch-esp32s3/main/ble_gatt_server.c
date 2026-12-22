@@ -126,7 +126,9 @@ static int phone_chr_access(uint16_t conn_handle, uint16_t attr_handle,
     if (!link_is_bonded_encrypted(conn_handle)) {
         return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
     }
-    uint8_t packet[CP_MAX_PACKET_BYTES];
+    /* Static, not on the 4 KiB NimBLE host task stack. Only the host task runs access
+     * callbacks, so no concurrent use. */
+    static uint8_t packet[CP_MAX_PACKET_BYTES];
     uint16_t len = 0;
     if (OS_MBUF_PKTLEN(ctxt->om) > sizeof(packet)) {
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
@@ -134,7 +136,7 @@ static int phone_chr_access(uint16_t conn_handle, uint16_t attr_handle,
     if (ble_hs_mbuf_to_flat(ctxt->om, packet, sizeof(packet), &len) != 0) {
         return BLE_ATT_ERR_UNLIKELY;
     }
-    companion_downlink_on_write(packet, len, true);
+    companion_downlink_on_write(packet, len, link_is_bonded_encrypted(conn_handle));
     memset(packet, 0, sizeof(packet));
     return 0;
 }
@@ -371,6 +373,8 @@ static void on_reset(int reason)
 {
     ESP_LOGW(TAG, "nimble reset: %d", reason);
     drop_link_state();
+    /* A host reset may not deliver a disconnect event; clear reassembly/ordering/screen. */
+    companion_downlink_reset();
 }
 
 static void host_task(void *param)

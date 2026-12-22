@@ -31,6 +31,17 @@ typedef struct {
 
 #define CP_MAX_FIELDS 24
 
+/* Parser field arrays live in static storage, not on the NimBLE host task stack (4 KiB).
+ * cp_down_decode is not re-entrant; the firmware calls it only from the NimBLE host task
+ * under the downlink mutex, and host tests are single-threaded. */
+typedef struct {
+    field_t top[CP_MAX_FIELDS];
+    field_t body[CP_MAX_FIELDS];
+    field_t tmp[CP_MAX_FIELDS]; /* jr_value scan of a nested object */
+    char text[CP_DOWN_MAX_TEXT_BYTES];
+} cp_down_workspace_t;
+static cp_down_workspace_t s_ws;
+
 typedef struct {
     const uint8_t *s;
     size_t n;
@@ -188,6 +199,7 @@ static int decode_string(const jv_t *v, char *buf, size_t cap, uint32_t *codepoi
             /* copy one UTF-8 sequence */
             size_t seq = c < 0x80 ? 1 : ((c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : 4));
             if (o + seq > cap) return -1;
+            if (c == 0) return -2;
             memcpy(buf + o, v->start + i, seq);
             o += seq;
             i += seq;
@@ -206,6 +218,7 @@ static int decode_string(const jv_t *v, char *buf, size_t cap, uint32_t *codepoi
             cp = 0;
             for (int k = 0; k < 4; k++) cp = (cp << 4) | (uint32_t)hexval(v->start[i + (size_t)k]);
             i += 4;
+            if (cp == 0) return -2; /* \u0000 */
             if (cp >= 0xD800 && cp <= 0xDBFF) {
                 if (i + 6 <= v->len && v->start[i] == '\\' && v->start[i + 1] == 'u') {
                     uint32_t lo = 0;
@@ -219,13 +232,13 @@ static int decode_string(const jv_t *v, char *buf, size_t cap, uint32_t *codepoi
                         cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
                         i += 6;
                     } else {
-                        cp = 0xFFFD;
+                        return -2; /* unpaired high surrogate */
                     }
                 } else {
-                    cp = 0xFFFD;
+                    return -2; /* unpaired high surrogate */
                 }
             } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
-                cp = 0xFFFD;
+                return -2; /* unpaired low surrogate */
             }
             break;
         }
@@ -278,6 +291,7 @@ static bool jr_object(jr_t *r, int depth, field_t *fields, size_t *count)
         if (!jr_string(r, &key)) return false;
         char kbuf[CP_KEY_MAX];
         int klen = decode_string(&key, kbuf, sizeof(kbuf) - 1, NULL);
+        if (klen == -2) return jr_fail(r, CP_DOWN_ERR_JSON);
         if (klen < 0) klen = 0, kbuf[0] = '\0'; /* too long to be any known key */
         else kbuf[klen] = '\0';
         /* Embedded NUL in a key cannot match a known key; treat as unknown name. */
@@ -313,11 +327,10 @@ static bool jr_value(jr_t *r, int depth, jv_t *out)
     if (c == '"') return jr_string(r, out);
     if (c == '{') {
         if (depth > 1) return jr_fail(r, CP_DOWN_ERR_JSON);
-        field_t tmp[CP_MAX_FIELDS];
         size_t count = 0;
         out->kind = JV_OBJ;
         out->start = r->s + r->p;
-        if (!jr_object(r, depth, tmp, &count)) return false;
+        if (!jr_object(r, depth, s_ws.tmp, &count)) return false;
         out->len = (size_t)(r->s + r->p - out->start);
         return true;
     }
@@ -418,7 +431,7 @@ cp_down_status_t cp_down_decode(const uint8_t *json, size_t len, char *text_scra
     memset(out, 0, sizeof(*out));
 
     jr_t r = {.s = json, .n = len, .p = 0, .err = CP_DOWN_OK};
-    field_t top[CP_MAX_FIELDS];
+    field_t *top = s_ws.top;
     size_t ntop = 0;
     jr_ws(&r);
     if (!jr_object(&r, 0, top, &ntop)) return r.err;
@@ -474,7 +487,7 @@ cp_down_status_t cp_down_decode(const uint8_t *json, size_t len, char *text_scra
 
     if (fbody->val.kind != JV_OBJ) return CP_DOWN_ERR_TYPE;
     jr_t b = {.s = fbody->val.start, .n = fbody->val.len, .p = 0, .err = CP_DOWN_OK};
-    field_t body[CP_MAX_FIELDS];
+    field_t *body = s_ws.body;
     size_t nbody = 0;
     if (!jr_object(&b, 1, body, &nbody)) return b.err;
     if (has_duplicate(body, nbody)) return CP_DOWN_ERR_DUPLICATE_FIELD;
@@ -552,18 +565,27 @@ void cp_rx_assembler_reset(cp_rx_assembler_t *a)
 cp_rx_result_t cp_rx_assembler_feed(cp_rx_assembler_t *a, const uint8_t *packet, size_t len,
                                     int64_t now_mono_ms, const uint8_t **out, size_t *out_len)
 {
-    if (a == NULL || packet == NULL || out == NULL || out_len == NULL) return CP_RX_ERR_TOO_SHORT;
-    if (len <= CP_FRAME_HEADER_BYTES) return CP_RX_ERR_TOO_SHORT;
+    if (a == NULL || out == NULL || out_len == NULL) return CP_RX_ERR_TOO_SHORT;
+    if (packet == NULL || len <= CP_FRAME_HEADER_BYTES) {
+        cp_rx_assembler_reset(a); /* malformed: discard any partial frame */
+        return CP_RX_ERR_TOO_SHORT;
+    }
     if (len > CP_FRAME_HEADER_BYTES + CP_MAX_ENVELOPE_BYTES) {
         cp_rx_assembler_reset(a);
         return CP_RX_ERR_TOO_LARGE;
     }
-    if (packet[0] != CP_FRAME_MAGIC_V1) return CP_RX_ERR_MAGIC;
+    if (packet[0] != CP_FRAME_MAGIC_V1) {
+        cp_rx_assembler_reset(a);
+        return CP_RX_ERR_MAGIC;
+    }
     uint8_t frame_id = packet[1];
     uint8_t idx = packet[2];
     uint8_t total = packet[3];
     size_t data_len = len - CP_FRAME_HEADER_BYTES;
-    if (total < 1 || total > CP_MAX_CHUNKS || idx >= total) return CP_RX_ERR_CHUNK_HEADER;
+    if (total < 1 || total > CP_MAX_CHUNKS || idx >= total) {
+        cp_rx_assembler_reset(a);
+        return CP_RX_ERR_CHUNK_HEADER;
+    }
 
     if (a->active_frame_id >= 0 &&
         (now_mono_ms < a->started_at_ms || now_mono_ms - a->started_at_ms > CP_RX_FRAME_TIMEOUT_MS)) {
@@ -716,6 +738,11 @@ cp_down_decision_t cp_down_on_write(cp_rx_assembler_t *a, cp_down_rx_state_t *rx
 {
     if (out_frame_done) *out_frame_done = false;
     if (out_decode_status) *out_decode_status = CP_DOWN_OK;
+    if (a == NULL || rx == NULL || packet == NULL) {
+        cp_rx_assembler_reset(a);
+        if (st) st->dropped++;
+        return CP_DOWN_DROP_FRAME;
+    }
     if (!link_secured) {
         /* Never buffer data from an unsecured link. */
         cp_rx_assembler_reset(a);
@@ -738,9 +765,9 @@ cp_down_decision_t cp_down_on_write(cp_rx_assembler_t *a, cp_down_rx_state_t *rx
     if (out_frame_done) *out_frame_done = true;
     int64_t received = (packet[3] == 1) ? now_mono_ms : rx->pending_started_ms;
 
-    static char scratch[CP_DOWN_MAX_TEXT_BYTES];
+    char *scratch = s_ws.text;
     cp_down_msg_t m;
-    cp_down_status_t ds = cp_down_decode(payload, plen, scratch, sizeof(scratch), &m);
+    cp_down_status_t ds = cp_down_decode(payload, plen, scratch, CP_DOWN_MAX_TEXT_BYTES, &m);
     if (out_decode_status) *out_decode_status = ds;
     if (ds != CP_DOWN_OK) {
         if (st) st->dropped++;

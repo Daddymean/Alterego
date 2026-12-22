@@ -215,3 +215,52 @@ internal class CompanionDownlinkWriteQueue(private val maxQueuedFrames: Int = 8)
     @Synchronized
     fun isIdle(): Boolean = current == null && frames.isEmpty() && !inFlight
 }
+
+/**
+ * Pure bookkeeping for the phone-to-watch GATT write path (unit-testable without Android):
+ * - which GATT handle is the active connection (stale callbacks from older handles are ignored),
+ * - generations for the in-flight write timeout (a timeout only acts on the write it was armed for).
+ */
+internal class CompanionDownlinkLinkGuard<T : Any> {
+    var active: T? = null
+        private set
+    private var generation: Long = 0
+
+    @Synchronized
+    fun setActive(gatt: T?) {
+        active = gatt
+        generation++
+    }
+
+    /** True if [gatt] belongs to the current connection. A null active handle accepts nothing. */
+    @Synchronized
+    fun isCurrent(gatt: T?): Boolean = gatt != null && gatt === active
+
+    /**
+     * True if a callback from [gatt] refers to an older connection while a newer one is active.
+     * When nothing is active, the callback is treated as belonging to the link being torn down.
+     */
+    @Synchronized
+    fun isStale(gatt: T?): Boolean = active != null && gatt !== active
+
+    /** Arms a timeout for a newly started write; returns its generation. */
+    @Synchronized
+    fun armTimeout(): Long = ++generation
+
+    /** Cancels any armed timeout (write completed or link reset). */
+    @Synchronized
+    fun cancelTimeout() {
+        generation++
+    }
+
+    /** True if the timeout armed with [gen] is still the current one. */
+    @Synchronized
+    fun timeoutIsCurrent(gen: Long): Boolean = gen == generation
+}
+
+/** Result of trying to start the next phone-to-watch chunk write. */
+internal enum class CompanionWriteStart { STARTED, BUSY_OR_IDLE, FAILED }
+
+/** sendToWatch() reports success only if the message started or is queued behind an in-flight write. */
+internal fun companionDownlinkSendAccepted(start: CompanionWriteStart): Boolean =
+    start != CompanionWriteStart.FAILED

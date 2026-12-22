@@ -355,3 +355,12 @@ fields, wrong types, floats, trailing garbage are rejected).
   its turn is at most `turn`. The watch keeps nothing beyond the current screen; disconnect,
   new pairing and bond clear reset reassembly, ordering state and the screen.
 - **Permissions:** no new Android permissions; writes use `BLUETOOTH_CONNECT`, already declared.
+
+- **Strict strings:** an escaped `\u0000` anywhere in a key or string value, and unpaired
+  `\uXXXX` surrogates, are rejected. A malformed packet (too short, bad magic, bad chunk
+  header) clears any partially reassembled frame. A NimBLE host reset clears reassembly,
+  ordering state and the screen, like a disconnect.
+- **Known limitation (review M1, needs Keith's decision):** because disconnect resets the
+  watch's ordering state and the phone's downlink epoch is not persisted, the bonded phone
+  could replay a captured phone-to-watch frame after a reconnect and the watch would accept it.
+  Only the bonded, encrypted peer can do this.

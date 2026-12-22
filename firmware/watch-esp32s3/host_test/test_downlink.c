@@ -330,12 +330,104 @@ static int vector_mode(const char *path)
     return 0;
 }
 
+
+/* ---- PR #40 review fixes ---- */
+static void test_review_fixes(void)
+{
+    cp_down_msg_t m;
+    /* Embedded NUL via \u0000 must not let a prefix match type/state/keys. */
+    CHECK(dec("{\"v\":1,\"dev\":\"w\",\"ep\":1,\"seq\":1,\"ts\":0,\"ttl_ms\":5,\"type\":\"reply\\u0000x\",\"body\":{\"turn\":1,\"text\":\"a\",\"final\":true}}", &m) != CP_DOWN_OK);
+    CHECK(dec("{\"v\":1,\"dev\":\"w\",\"ep\":1,\"seq\":1,\"ts\":0,\"ttl_ms\":5,\"type\":\"state\\u0000\",\"body\":{\"state\":\"idle\"}}", &m) != CP_DOWN_OK);
+    CHECK(dec("{\"v\":1,\"dev\":\"w\",\"ep\":1,\"seq\":1,\"ts\":0,\"ttl_ms\":5,\"type\":\"state\",\"body\":{\"state\":\"idle\\u0000x\"}}", &m) != CP_DOWN_OK);
+    CHECK(dec("{\"v\":1,\"dev\":\"w\\u0000\",\"ep\":1,\"seq\":1,\"ts\":0,\"ttl_ms\":5,\"type\":\"state\",\"body\":{\"state\":\"idle\"}}", &m) != CP_DOWN_OK);
+    CHECK(dec("{\"v\":1,\"dev\":\"w\",\"ep\":1,\"seq\":1,\"ts\":0,\"ttl_ms\":5,\"type\":\"reply\",\"body\":{\"turn\":1,\"text\":\"a\\u0000b\",\"final\":true}}", &m) != CP_DOWN_OK);
+    CHECK(dec("{\"v\\u0000\":1,\"dev\":\"w\",\"ep\":1,\"seq\":1,\"ts\":0,\"ttl_ms\":5,\"type\":\"state\",\"body\":{\"state\":\"idle\"}}", &m) != CP_DOWN_OK);
+    CHECK(dec("{\"v\":1,\"dev\":\"w\",\"ep\":1,\"seq\":1,\"ts\":0,\"ttl_ms\":5,\"\\u0000type\":\"state\",\"type\":\"state\",\"body\":{\"state\":\"idle\"}}", &m) != CP_DOWN_OK);
+    /* Unpaired surrogates rejected. */
+    CHECK(dec("{\"v\":1,\"dev\":\"w\",\"ep\":1,\"seq\":1,\"ts\":0,\"ttl_ms\":5,\"type\":\"reply\",\"body\":{\"turn\":1,\"text\":\"\\ud800\",\"final\":true}}", &m) != CP_DOWN_OK);
+    CHECK(dec("{\"v\":1,\"dev\":\"w\",\"ep\":1,\"seq\":1,\"ts\":0,\"ttl_ms\":5,\"type\":\"reply\",\"body\":{\"turn\":1,\"text\":\"\\udc00\",\"final\":true}}", &m) != CP_DOWN_OK);
+    CHECK(dec("{\"v\":1,\"dev\":\"w\",\"ep\":1,\"seq\":1,\"ts\":0,\"ttl_ms\":5,\"type\":\"reply\",\"body\":{\"turn\":1,\"text\":\"\\ud800\\u0041\",\"final\":true}}", &m) != CP_DOWN_OK);
+    /* Valid surrogate pair still accepted. */
+    CHECK(dec("{\"v\":1,\"dev\":\"w\",\"ep\":1,\"seq\":1,\"ts\":0,\"ttl_ms\":5,\"type\":\"reply\",\"body\":{\"turn\":1,\"text\":\"\\ud83d\\ude00\",\"final\":true}}", &m) == CP_DOWN_OK && m.text_len == 4);
+
+    /* Malformed packets clear a partial frame (chunk0 -> bad packet -> chunk1.. no longer completes). */
+    const char *rep = "{\"v\":1,\"dev\":\"watch-01\",\"ep\":1,\"seq\":1,\"ts\":0,\"ttl_ms\":5000,\"type\":\"reply\",\"body\":{\"turn\":1,\"text\":\"chunked reply text here\",\"final\":true}}";
+    size_t rl = strlen(rep);
+    uint8_t total = (uint8_t)((rl + 15) / 16);
+    CHECK(total >= 3);
+    for (int kind = 0; kind < 3; kind++) {
+        cp_rx_assembler_t a;
+        cp_rx_assembler_init(&a);
+        uint8_t pkt[64];
+        const uint8_t *out; size_t ol;
+        size_t n = frame(pkt, 5, 0, total, (const uint8_t *)rep, 16);
+        CHECK(cp_rx_assembler_feed(&a, pkt, n, 100, &out, &ol) == CP_RX_INCOMPLETE);
+        if (kind == 0) { /* bad magic */
+            n = frame(pkt, 9, 0, 1, (const uint8_t *)"x", 1);
+            pkt[0] = 0xC2;
+            CHECK(cp_rx_assembler_feed(&a, pkt, n, 101, &out, &ol) == CP_RX_ERR_MAGIC);
+        } else if (kind == 1) { /* bad chunk header */
+            n = frame(pkt, 5, 7, 3, (const uint8_t *)"x", 1);
+            CHECK(cp_rx_assembler_feed(&a, pkt, n, 101, &out, &ol) == CP_RX_ERR_CHUNK_HEADER);
+        } else { /* too short */
+            n = frame(pkt, 5, 1, total, (const uint8_t *)"x", 1);
+            CHECK(cp_rx_assembler_feed(&a, pkt, n - 1, 101, &out, &ol) == CP_RX_ERR_TOO_SHORT); /* header only */
+        }
+        CHECK(a.active_frame_id < 0);
+        n = frame(pkt, 5, 1, total, (const uint8_t *)rep + 16, 16);
+        CHECK(cp_rx_assembler_feed(&a, pkt, n, 102, &out, &ol) != CP_RX_INCOMPLETE);
+        CHECK(cp_rx_assembler_feed(&a, pkt, n, 103, &out, &ol) != CP_RX_COMPLETE);
+    }
+    /* NULL packet / NULL state are rejected safely and clear the partial frame. */
+    {
+        cp_rx_assembler_t a;
+        cp_rx_assembler_init(&a);
+        uint8_t pkt[64];
+        const uint8_t *out; size_t ol;
+        size_t n = frame(pkt, 5, 0, total, (const uint8_t *)rep, 16);
+        CHECK(cp_rx_assembler_feed(&a, pkt, n, 100, &out, &ol) == CP_RX_INCOMPLETE);
+        CHECK(cp_rx_assembler_feed(&a, NULL, 10, 101, &out, &ol) == CP_RX_ERR_TOO_SHORT);
+        CHECK(a.active_frame_id < 0);
+
+        cp_down_rx_state_t rx;
+        cp_watch_status_t st;
+        cp_down_rx_init(&rx);
+        cp_watch_status_init(&st);
+        bool done; cp_down_status_t ds;
+        CHECK(cp_down_on_write(&a, &rx, &st, &sink, NULL, 10, "watch-01", true, 100, 0, &ds, &done) == CP_DOWN_DROP_FRAME);
+        CHECK(cp_down_on_write(&a, NULL, &st, &sink, pkt, n, "watch-01", true, 100, 0, &ds, &done) == CP_DOWN_DROP_FRAME);
+        CHECK(cp_down_on_write(NULL, &rx, &st, &sink, pkt, n, "watch-01", true, 100, 0, &ds, &done) == CP_DOWN_DROP_FRAME);
+        CHECK(st.accepted == 0);
+    }
+    /* Reset (as done on NimBLE host reset / disconnect) clears reassembly and ordering. */
+    {
+        cp_rx_assembler_t a;
+        cp_down_rx_state_t rx;
+        cp_watch_status_t st;
+        cp_rx_assembler_init(&a);
+        cp_down_rx_init(&rx);
+        cp_watch_status_init(&st);
+        uint8_t pkt[64];
+        bool done; cp_down_status_t ds;
+        size_t n = frame(pkt, 5, 0, total, (const uint8_t *)rep, 16);
+        CHECK(cp_down_on_write(&a, &rx, &st, &sink, pkt, n, "watch-01", true, 100, 0, &ds, &done) == CP_DOWN_INCOMPLETE);
+        CHECK(send_json(&a, &rx, &st, "{\"v\":1,\"dev\":\"watch-01\",\"ep\":3,\"seq\":9,\"ts\":0,\"ttl_ms\":5000,\"type\":\"state\",\"body\":{\"state\":\"ready\"}}", true, 110, 0, 1) == CP_DOWN_ACCEPT);
+        CHECK(send_json(&a, &rx, &st, "{\"v\":1,\"dev\":\"watch-01\",\"ep\":3,\"seq\":9,\"ts\":0,\"ttl_ms\":5000,\"type\":\"state\",\"body\":{\"state\":\"ready\"}}", true, 111, 0, 1) == CP_DOWN_DROP_DUPLICATE);
+        cp_rx_assembler_reset(&a);
+        cp_down_rx_reset(&rx);
+        cp_watch_status_init(&st);
+        CHECK(a.active_frame_id < 0 && !rx.have_epoch && !rx.have_seq);
+        CHECK(send_json(&a, &rx, &st, "{\"v\":1,\"dev\":\"watch-01\",\"ep\":3,\"seq\":1,\"ts\":0,\"ttl_ms\":5000,\"type\":\"state\",\"body\":{\"state\":\"ready\"}}", true, 120, 0, 1) == CP_DOWN_ACCEPT);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 2 && strcmp(argv[1], "--vectors") == 0) return vector_mode(argv[2]);
     test_bond_records();
     test_decode();
     test_rx();
+    test_review_fixes();
     printf("%s: downlink host tests: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }
