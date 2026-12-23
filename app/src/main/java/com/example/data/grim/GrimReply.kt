@@ -123,9 +123,9 @@ internal class GrimResponsePolicy(earlier: List<String>) {
     private fun asciiSpace(c: Char) = c == ' ' || c in '\t'..'\r'
 
     private inline fun forEachSpaceRun(text: String, visit: (Int, Int) -> Unit) {
-        // Only specialize ASCII. Let the platform regex decide the complete
-        // run for mixed text, including Unicode next to ASCII whitespace.
-        if (text.any { it > '\u007f' }) {
+        // Letters and digits cannot extend a whitespace run. For any other
+        // non-ASCII character, keep the platform's rules for the entire string.
+        if (text.any { it > '\u007f' && !it.isLetterOrDigit() }) {
             val matcher = whitespace.toPattern().matcher(text)
             while (matcher.find()) visit(matcher.start(), matcher.end())
             return

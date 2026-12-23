@@ -191,3 +191,52 @@ Host load and compilation affected timings, particularly early cases.
 The bytes count allocation traffic only. Peak and retained memory, battery,
 Android runtime performance, model quality and real usage frequency remain
 unmeasured.
+
+## Mixed-script follow-ups on December 23, 2026
+
+At `90defd2`, one non-ASCII letter anywhere in a reply forced the entire
+string back through the whitespace regex. In a separate timing probe of
+the mixed-script case, `GrimResponsePolicy.normalized` took 420 of 472 µs,
+including 317 µs for trimming and whitespace processing.
+
+The revised guard accepts non-ASCII letters and digits in the direct
+scanner because they cannot be whitespace. It still routes the whole
+trimmed string to the original platform matcher for any other non-ASCII
+UTF-16 unit, including separators, combining marks and surrogate pairs.
+Whole-string lowercasing, punctuation, order and the answer itself stay
+unchanged. The December 22 section describes the earlier guard.
+
+### Reproduce the three-way comparison
+
+Run both methods shown in the December 21 section. Copy only the latest
+`GrimFollowUpBenchmarkTest.kt` to checkouts of `8647d9e` (main) and
+`90defd2` (previous PR head). Use the same JDK and machine throughout.
+The new labels case combines accents, Japanese characters, full-width digits
+and ASCII tabs and spaces. The separator case includes a nonbreaking space.
+Dense CJK uses an unbroken Japanese body. All responses are scripted.
+
+The standalone host setup above ran `benchmarkEchoChecks` followed by
+`benchmarkEchoWhitespace` in each fresh JVM, with 100 and 250 warmups
+respectively and 51 measurements per case. For A (main), B (previous)
+and C (revised), order was ABC, CAB, BCA, ACB, BAC. Each value below
+is the median of five JVM medians, shown as **main → previous → revised**.
+
+| Case | Prose | Elapsed µs | Thread CPU µs | Thread bytes allocated |
+|---|---:|---:|---:|---:|
+| Mixed scripts | 80 | 18 → 19 → 15 | 19 → 19 → 15 | 52,592 → 52,568 → 50,696 |
+| Mixed scripts | 240 | 35 → 37 → 27 | 35 → 37 → 27 | 72,592 → 72,568 → 70,696 |
+| Mixed scripts | 1,200 | 134 → 130 → 86 | 135 → 131 → 87 | 148,952 → 148,664 → 146,792 |
+| Mixed scripts | 4,600 | 478 → 553 → 328 | 480 → 554 → 329 | 298,064 → 298,064 → 296,192 |
+| Labels | 4,600 | 471 → 519 → 300 | 479 → 520 → 301 | 501,856 → 501,480 → 499,608 |
+| Separator | 4,600 | 498 → 511 → 528 | 490 → 512 → 529 | 504,840 → 504,464 → 504,464 |
+| Dense CJK | 4,600 | 475 → 471 → 487 | 464 → 472 → 488 | 297,904 → 297,528 → 295,656 |
+| Checklist | 4,600 | 355 → 200 → 237 | 356 → 200 → 238 | 222,328 → 220,376 → 220,376 |
+| Direct | 4,600 | 12 → 12 → 12 | 12 → 12 → 13 | 24,240 → 24,240 → 24,240 |
+
+The long mixed-script elapsed medians ranged from 447–570 µs on main,
+455–620 µs on the previous head and 301–356 µs on the revision. The long
+separator and dense CJK cases regressed slightly, with overlapping ranges.
+The ASCII checklist lost some of the prior gain. Checking character categories
+can add work when letters are dense or a later character forces the regex.
+Results depend on warmup, host load and text mix. These are host allocations,
+not peak or retained memory. No model, battery or device measurements were used.

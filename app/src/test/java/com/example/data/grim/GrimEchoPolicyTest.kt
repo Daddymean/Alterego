@@ -81,6 +81,31 @@ class GrimEchoPolicyTest {
         }
     }
 
+    @Test fun mixedScriptLabelsCollapseAsciiRunsWithoutChangingMeaning() {
+        val policy = GrimResponsePolicy(listOf("CAFÉ\t  東京  １２３\r\nΟΣ"))
+        assertTrue(policy.echoes("café 東京 １２３ ος"))
+        assertFalse(policy.echoes("café東京 １２３ ος"))
+        assertFalse(policy.echoes("café 東京 123 ος"))
+        assertFalse(policy.echoes("東京 café １２３ ος"))
+        assertFalse(policy.echoes("café 東京 １２３ οσ"))
+    }
+
+    @Test fun unicodeInsideRunsAndAfterLongLabelsKeepsPlatformSemantics() {
+        val whitespace = Regex("""\s+""")
+        fun original(s: String) = s.trim().replace(whitespace, " ").lowercase(Locale.ROOT)
+        val prefix = "Lot １２３\t東京  café ".repeat(80)
+        for (separator in listOf("\u0085", "\u00a0", "\u2003", "\u2028", "\u3000",
+            "\u200b", "\u0301", "—", "📦", "𐐀")) {
+            val raw = "$prefix\t$separator  İSTANBUL"
+            val policy = GrimResponsePolicy(listOf(raw))
+            for (candidate in listOf(original(raw), "$prefix istanbul", "$prefix İSTANBUL")) {
+                val expected = original(raw) == original(candidate)
+                assertEquals(expected, policy.echoes(candidate))
+                assertEquals(expected, GrimResponsePolicy(listOf(candidate)).echoes(raw))
+            }
+        }
+    }
+
     @Test fun variedRunsAndLateUnicodeAgreeWithPlatformRegex() {
         val whitespace = Regex("""\s+""")
         fun original(s: String) = s.trim().replace(whitespace, " ").lowercase(Locale.ROOT)

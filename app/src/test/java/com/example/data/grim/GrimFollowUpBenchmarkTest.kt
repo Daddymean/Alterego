@@ -147,7 +147,10 @@ class GrimFollowUpBenchmarkTest {
                     "lateBreak" to "$plain\nnext",
                     "noSpaces" to "a".repeat(length),
                     "checklist" to checklist,
-                    "lateUnicode" to (checklist.take(length) + " café")
+                    "lateUnicode" to (checklist.take(length) + " café"),
+                    "labels" to plain.replace("sales before", "café\t  東京 １２３ before"),
+                    "separator" to plain.replace("sales before", "café\t\u00a0  東京 before"),
+                    "denseCjk" to "東京市場価格表".repeat(660)
                 )
                 for ((kind, text) in inputs) {
                     // Bound all forms to the same prose limit before adding labels.
