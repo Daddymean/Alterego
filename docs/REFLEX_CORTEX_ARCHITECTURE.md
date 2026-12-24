@@ -63,3 +63,13 @@ This branch integrates the permissive, low-bloat roadmap pillars into one cohesi
     - `CompanionC11CrossCheckTest.kt`: executes C11 `--dump` vectors inside JUnit and asserts byte-for-byte parity between C11 and Kotlin uplink/downlink codecs.
     - `tools/symbol-anchor/symbol_anchor.py` + `docs/evidence_ledger.json`: `ClickHouse/loom`-style Kotlin/C11 symbol-hash anchoring detecting refactor staleness on 10 critical invariants.
 
+## Wave 3 Additions (ESP32-S3 Watch Integration)
+
+11. **Shared `somatic_hud` Component & Waveshare ESP32-S3-Touch-AMOLED-2.06 Drivers**
+    - `firmware/watch-esp32s3/components/somatic_hud/`: single pure-C11 clipped-band renderer outputting either pre-swapped RGB565-BE 20-row DMA bands for CO5300 QSPI or RGB888 BMP frames for the host simulator (zero duplicated rendering logic, zero heap churn), plus bottom-bar touch hit-testing.
+    - `firmware/watch-esp32s3/main/board_waveshare_206.c`: native ESP-IDF v5.5 drivers (`CO5300` QSPI `X_OFFSET=22`, `FT3168`/`CST820B` touch, `AXP2101` battery/`PWR` short-press, `QMI8658C` wrist-raise IMU, `PCF85063` RTC, `GPIO18` + optional `DRV2605L` haptics) with graceful headless fallback.
+
+12. **Closed-Loop Watch Runtime, `0xC2` `/comp export` Sync & Numeric Comparison Pairing**
+    - `companion_runtime.h/.c`: FIPS 180-4 SHA-256, constant-time verified `/comp export` cache (`<= 4096 B`, up to 24 items, exact integer cents, persisted in NVS `comps`), `0xC2` streaming sync (`256 × 16 B` at `MTU = 23`), automatic `TAP -> final reply/somatic -> ACK(tap_seq)`, 8 s AMOLED sleep, non-blocking `65/55 ms` haptic scheduler, local countdown timer, `comp.next` zero-radio reflex, and `QMI8658C` wrist-raise filter.
+    - `CompanionCompSyncCodec` (`CompanionDownlink.kt`) and `AndroidCompanionBleTransport.sendCompSnapshotToWatch(...)` stream bounded `/comp export` snapshots over encrypted `7b6a0003` writes with `LOCAL_BLE` audit logging.
+    - Fixed unsynced watch RTC (`now_wall_ms == 0`) false `CP_DL_ERR_FUTURE_SKEW` rejection in `companion_downlink.c`, enabled 6-digit LE SC Numeric Comparison pairing by default, and added a 26-header `idf_stubs/` GCC compile gate for all 4 `main/*.c` files.

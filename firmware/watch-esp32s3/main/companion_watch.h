@@ -1,5 +1,5 @@
 /*
- * Companion watch firmware — shared app-level declarations (Phase 2 scaffold).
+ * Companion watch firmware — shared app-level declarations.
  * SPDX-License-Identifier: Apache-2.0
  */
 #ifndef COMPANION_WATCH_H
@@ -18,9 +18,11 @@ extern "C" {
 #define COMPANION_DEFAULT_TTL_MS 5000u
 
 typedef enum {
-    COMPANION_INPUT_TAP = 1,    /* user tapped the watch -> TAP */
-    COMPANION_INPUT_BARGE_IN,   /* user barge-in (e.g. long press) -> CANCEL */
+    COMPANION_INPUT_TAP = 1,    /* user tapped the watch -> TAP (optional target) */
+    COMPANION_INPUT_BARGE_IN,   /* user barge-in -> CANCEL */
     COMPANION_INPUT_WAKE_WORD,  /* wake word detected -> TAP with target "wake" */
+    COMPANION_INPUT_ACK,        /* automatic ACK confirming final reply / somatic cue */
+    COMPANION_INPUT_LOCAL_CMD,  /* zero-radio Tier-0 local reflex */
 } companion_input_t;
 
 /**
@@ -29,6 +31,9 @@ typedef enum {
  * Returns false if the event could not be encoded or the link is not ready.
  */
 bool companion_watch_send(cp_action_type_t type, const char *tap_target, uint32_t acked_seq);
+
+/** Current watch wall clock in epoch ms (0 until RTC or phone sets time). */
+int64_t companion_watch_wall_clock_ms(void);
 
 /* ---- BLE GATT peripheral (ble_gatt_server.c) ---- */
 int companion_ble_start(void);
@@ -45,12 +50,22 @@ bool companion_ble_bond_stored(void);
  * new pairing is allowed again. Nothing else ever deletes the owner's bond.
  */
 int companion_ble_clear_bond(void);
+/** Answers an active BLE LE SC Numeric Comparison prompt (true = match / accept). */
+int companion_ble_confirm_pairing(uint16_t conn_handle, bool accept);
+
 /** Callback invoked (NimBLE host task) when a new bond has been stored. */
 typedef void (*companion_pairing_cb_t)(void);
 void companion_ble_set_pairing_cb(companion_pairing_cb_t cb);
 
-/** Starts a new epoch and rotates the pairing-scoped device id (after a new bond). */
+/** App callbacks invoked by ble_gatt_server.c */
 void companion_watch_on_new_pairing(void);
+void companion_watch_on_ble_link_change(bool link_ready);
+void companion_watch_on_pairing_prompt(uint16_t conn_handle, uint32_t passkey);
+int companion_watch_on_ble_write(const uint8_t *packet,
+                                 uint16_t pkt_len,
+                                 bool link_secure,
+                                 int64_t now_mono_ms);
+
 /** Explicit bond clear: clears the bond, then starts a new epoch and rotates the id. */
 int companion_watch_clear_bond(void);
 

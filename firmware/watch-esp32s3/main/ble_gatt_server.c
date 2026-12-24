@@ -1,21 +1,20 @@
 /*
- * Companion Protocol v1 — BLE GATT peripheral (NimBLE) for the watch. Phase 2 scaffold.
- *
- * Role (docs/COMPANION_PROTOCOL.md section 9): the watch is the GATT peripheral and
- * advertises service 7b6a0001-...; the Pixel 10 Pro is the GATT central/client.
- * "BLE GATT client" in the task shorthand refers to the phone side of this link.
+ * Companion Protocol v1 — BLE GATT peripheral (NimBLE) for the Waveshare
+ * ESP32-S3-Touch-AMOLED-2.06 watch.
  *
  *   7b6a0002-...  Watch -> Phone event characteristic, NOTIFY, encrypted + bonded only
- *   7b6a0003-...  Phone -> Watch characteristic, reserved (WRITE, encrypted + bonded only);
- *                 writes are accepted and discarded until the phone->watch schema exists.
+ *   7b6a0003-...  Phone -> Watch downlink & 0xC2 comp-sync characteristic,
+ *                 WRITE, encrypted + bonded only
  *
- * Security: LE Secure Connections bonding. Subscriptions and notifications are only
- * honoured on an encrypted, bonded link. No payload bytes are logged.
+ * Security: LE Secure Connections bonding with optional 6-digit Numeric Comparison
+ * (CONFIG_COMPANION_BLE_NUMERIC_COMPARISON, default y). Only one owner bond is kept;
+ * repeat pairing is ignored and bonds are deleted solely via explicit BOOT 5 s hold.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <string.h>
 
+#include "sdkconfig.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -23,6 +22,7 @@
 #include "host/ble_gap.h"
 #include "host/ble_gatt.h"
 #include "host/ble_hs.h"
+#include "host/ble_sm.h"
 #include "host/ble_store.h"
 #include "host/ble_uuid.h"
 #include "host/util/util.h"
@@ -59,10 +59,6 @@ static SemaphoreHandle_t s_bond_lock; /* serialises bond checks with the explici
 /* Links that are not bonded + encrypted within this time are dropped, so a central
  * cannot hold the only connection slot (MAX_CONNECTIONS=1) indefinitely. */
 #define PAIRING_TIMEOUT_US (15LL * 1000 * 1000)
-
-#include "companion_downlink.h"
-
-static cp_downlink_session_t s_downlink;
 
 static int stored_bond_count(void)
 {
@@ -118,7 +114,6 @@ static int event_chr_access(uint16_t conn_handle, uint16_t attr_handle,
     (void)conn_handle;
     (void)attr_handle;
     (void)arg;
-    /* NOTIFY-only characteristic: nothing readable. */
     (void)ctxt;
     return BLE_ATT_ERR_READ_NOT_PERMITTED;
 }
@@ -136,19 +131,12 @@ static int phone_chr_access(uint16_t conn_handle, uint16_t attr_handle,
         return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
     }
     uint8_t packet[CP_MAX_PACKET_BYTES];
-    uint16_t pkt_len = 0;
+    uint16_t pkt_len = 0u;
     if (ble_hs_mbuf_to_flat(ctxt->om, packet, sizeof(packet), &pkt_len) != 0) {
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     }
-    cp_downlink_msg_t msg;
     int64_t now_mono_ms = esp_timer_get_time() / 1000LL;
-    cp_downlink_status_t st = cp_downlink_on_chunk(&s_downlink, packet, pkt_len, secure, now_mono_ms, 0, &msg);
-    if (st == CP_DL_OK) {
-        ESP_LOGI(TAG, "downlink accepted type=%d", (int)msg.type);
-    } else if (st != CP_DL_INCOMPLETE) {
-        ESP_LOGW(TAG, "downlink dropped status=%d", (int)st);
-    }
-    return 0;
+    return companion_watch_on_ble_write(packet, pkt_len, secure, now_mono_ms);
 }
 
 static const struct ble_gatt_svc_def s_gatt_svcs[] = {
@@ -159,7 +147,6 @@ static const struct ble_gatt_svc_def s_gatt_svcs[] = {
             {
                 .uuid = &s_event_uuid.u,
                 .access_cb = event_chr_access,
-                /* CCCD writes require an encrypted link, so Android must pair/encrypt first. */
                 .flags = BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC,
                 .val_handle = &s_event_val_handle,
             },
@@ -192,7 +179,7 @@ static void advertise(void)
     struct ble_hs_adv_fields rsp;
     memset(&rsp, 0, sizeof(rsp));
     rsp.name = (uint8_t *)DEVICE_NAME;
-    rsp.name_len = strlen(DEVICE_NAME);
+    rsp.name_len = (uint8_t)strlen(DEVICE_NAME);
     rsp.name_is_complete = 1;
     rc = ble_gap_adv_rsp_set_fields(&rsp);
     if (rc != 0) {
@@ -214,7 +201,7 @@ static void drop_link_state(void)
     s_subscribed = false;
     s_notify_requested = false;
     s_secure = false;
-    cp_downlink_reset(&s_downlink);
+    companion_watch_on_ble_link_change(false);
 }
 
 static int gap_event(struct ble_gap_event *event, void *arg)
@@ -229,12 +216,11 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             s_secure = false;
             s_bonded_at_connect = bond_stored();
             s_new_bond_reported = false;
+            companion_watch_on_ble_link_change(false);
             if (s_pairing_timer != NULL) {
                 esp_timer_stop(s_pairing_timer);
                 esp_timer_start_once(s_pairing_timer, PAIRING_TIMEOUT_US);
             }
-            /* Ask the central to start encryption (bonded phone) or, only while no bond
-             * is stored, bonding. While a bond exists, a stranger is never invited to pair. */
             if (bond_stored()) {
                 ESP_LOGI(TAG, "bond stored: waiting for the bonded phone to encrypt");
             } else {
@@ -257,8 +243,6 @@ static int gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_ENC_CHANGE:
         s_secure = event->enc_change.status == 0 && link_is_bonded_encrypted(event->enc_change.conn_handle);
         if (s_secure && !s_bonded_at_connect && !s_new_bond_reported && bond_stored()) {
-            /* The link became bonded although no bond existed when it connected:
-             * a new pairing completed and its keys are stored. */
             s_new_bond_reported = true;
             ESP_LOGI(TAG, "new bond stored");
             if (s_pairing_cb != NULL) {
@@ -272,6 +256,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         if (!s_secure) {
             s_notify_requested = false;
         }
+        companion_watch_on_ble_link_change(s_subscribed);
         ESP_LOGI(TAG, "encryption change: secure=%d", (int)s_secure);
         return 0;
 
@@ -283,28 +268,35 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             if (s_notify_requested && !s_secure) {
                 ESP_LOGW(TAG, "ignoring subscription on unbonded/unencrypted link");
             }
+            companion_watch_on_ble_link_change(s_subscribed);
         }
         return 0;
 
+    case BLE_GAP_EVENT_PASSKEY_ACTION:
+#if defined(CONFIG_COMPANION_BLE_NUMERIC_COMPARISON)
+        if (event->passkey.params.action == BLE_SM_IOACT_NUMCMP) {
+            ESP_LOGI(TAG, "BLE numeric comparison requested on handle=%u",
+                     (unsigned int)event->passkey.conn_handle);
+            companion_watch_on_pairing_prompt(event->passkey.conn_handle,
+                                              event->passkey.params.numcmp);
+        }
+#endif
+        return 0;
+
     case BLE_GAP_EVENT_REPEAT_PAIRING:
-        /* Never delete the stored bond here. This event fires in pairing phase 1, before
-         * the new pairing completes, and the peer address can be spoofed, so deleting now
-         * would let anyone presenting the bonded address wipe the owner's bond. The bond
-         * is removed only by companion_ble_clear_bond() (explicit action on the watch). */
         (void)cp_bond_allow_repeat_pairing();
         ESP_LOGW(TAG, "repeat pairing ignored; clear the bond on the watch to re-pair");
         return BLE_GAP_REPEAT_PAIRING_IGNORE;
 
     case BLE_GAP_EVENT_PARING_COMPLETE:
-        /* Reported for pairing and for encryption failures. A newly stored bond is
-         * detected in ENC_CHANGE below, after NimBLE has persisted the keys. */
         if (event->pairing_complete.status != 0) {
             ESP_LOGW(TAG, "pairing/encryption failed: %d", event->pairing_complete.status);
+            companion_watch_on_ble_link_change(false);
         }
         return 0;
 
     case BLE_GAP_EVENT_MTU:
-        ESP_LOGI(TAG, "mtu updated: %d", event->mtu.value);
+        ESP_LOGI(TAG, "mtu updated: %d", (int)event->mtu.value);
         return 0;
 
     case BLE_GAP_EVENT_ADV_COMPLETE:
@@ -316,13 +308,6 @@ static int gap_event(struct ble_gap_event *event, void *arg)
     }
 }
 
-/*
- * Store status callback. Unlike ble_store_util_status_rr (which returns 0 on FULL and
- * calls ble_gap_unpair_oldest_peer() on OVERFLOW), this never deletes a bond:
- *  - security records (bond keys): allowed only while no bond is stored; otherwise the
- *    operation fails and the existing bond stays.
- *  - other records (CCCD, ...): on overflow, drop the oldest record of that non-bond type.
- */
 static int store_status(struct ble_store_status_event *event, void *arg)
 {
     (void)arg;
@@ -354,7 +339,6 @@ static int store_status(struct ble_store_status_event *event, void *arg)
     case CP_STORE_ALLOW:
         return 0;
     case CP_STORE_MAKE_ROOM:
-        /* No bond is touched; the non-bond record simply is not persisted. */
         return BLE_HS_ESTORE_CAP;
     case CP_STORE_REFUSE:
     default:
@@ -404,11 +388,14 @@ int companion_ble_start(void)
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.store_status_cb = store_status;
 
-    /* LE Secure Connections bonding, no MITM (Just Works) in the scaffold: the watch has
-     * no display UI or keypad wired yet. Numeric comparison / passkey is a follow-up. */
+#if defined(CONFIG_COMPANION_BLE_NUMERIC_COMPARISON)
+    ble_hs_cfg.sm_io_cap = BLE_HS_IO_DISPLAY_YESNO;
+    ble_hs_cfg.sm_mitm = 1;
+#else
     ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
-    ble_hs_cfg.sm_bonding = 1;
     ble_hs_cfg.sm_mitm = 0;
+#endif
+    ble_hs_cfg.sm_bonding = 1;
     ble_hs_cfg.sm_sc = 1;
     ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
@@ -436,7 +423,6 @@ int companion_ble_start(void)
         return -1;
     }
 
-    cp_downlink_init(&s_downlink, "");
     nimble_port_freertos_init(host_task);
     return 0;
 }
@@ -460,7 +446,7 @@ uint16_t companion_ble_link_mtu(void)
 int companion_ble_notify(const uint8_t *packet, uint16_t len)
 {
     uint16_t handle = s_conn_handle;
-    if (!companion_ble_link_ready() || packet == NULL || len == 0) {
+    if (!companion_ble_link_ready() || packet == NULL || len == 0u) {
         return -1;
     }
     struct os_mbuf *om = ble_hs_mbuf_from_flat(packet, len);
@@ -469,6 +455,26 @@ int companion_ble_notify(const uint8_t *packet, uint16_t len)
     }
     int rc = ble_gatts_notify_custom(handle, s_event_val_handle, om);
     return rc == 0 ? 0 : -1;
+}
+
+int companion_ble_confirm_pairing(uint16_t conn_handle, bool accept)
+{
+#if defined(CONFIG_COMPANION_BLE_NUMERIC_COMPARISON)
+    struct ble_sm_io io;
+    memset(&io, 0, sizeof(io));
+    io.action = BLE_SM_IOACT_NUMCMP;
+    io.numcmp_accept = accept ? 1u : 0u;
+    int rc = ble_sm_inject_io(conn_handle, &io);
+    if (rc != 0) {
+        ESP_LOGW(TAG, "numeric comparison inject failed: %d", rc);
+        return -1;
+    }
+    return 0;
+#else
+    (void)conn_handle;
+    (void)accept;
+    return -1;
+#endif
 }
 
 void companion_ble_set_pairing_cb(companion_pairing_cb_t cb)
@@ -483,7 +489,6 @@ bool companion_ble_bond_stored(void)
 
 int companion_ble_clear_bond(void)
 {
-    /* Explicit user action only. Serialised with the store-status policy. */
     if (s_bond_lock != NULL) {
         xSemaphoreTake(s_bond_lock, portMAX_DELAY);
     }
@@ -492,7 +497,7 @@ int companion_ble_clear_bond(void)
         ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
     }
     int rc = ble_store_clear();
-    cp_downlink_reset(&s_downlink);
+    companion_watch_on_ble_link_change(false);
     if (s_bond_lock != NULL) {
         xSemaphoreGive(s_bond_lock);
     }

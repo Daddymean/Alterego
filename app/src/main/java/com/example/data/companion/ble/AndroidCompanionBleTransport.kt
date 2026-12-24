@@ -207,6 +207,30 @@ internal class AndroidCompanionBleTransport(
         return true
     }
 
+    /** Queues a bounded (<= 4096 B) SHA-256 `/comp export` snapshot over encrypted 0xC2 chunks. */
+    fun sendCompSnapshotToWatch(snapshotJson: String): Boolean {
+        val bytes = snapshotJson.toByteArray(Charsets.UTF_8)
+        if (bytes.isEmpty() || bytes.size > COMPANION_MAX_COMP_SNAPSHOT_BYTES) return false
+        val gatt = synchronized(lock) { activeGatt }
+        if (gatt == null || phoneWriteChar == null) return false
+        val mtu = when (val st = session.state()) {
+            is CompanionBleSession.State.Connected -> st.mtu
+            else -> COMPANION_BLE_MIN_MTU
+        }
+        outboundQueue.enqueueCompSnapshot(bytes, mtu)
+        GrimNetworkAuditLog.session.record(
+            GrimAuditKind.BLE_DOWNLINK_SENT,
+            gatt.device?.address ?: "watch-ble",
+            bytes = bytes.size.toLong(),
+            detail = "comp_sync",
+        )
+        val first = outboundQueue.nextChunkToSend()
+        if (first != null) {
+            sendNextDownlinkChunkLocked(gatt, first)
+        }
+        return true
+    }
+
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             val address = gatt.device?.address

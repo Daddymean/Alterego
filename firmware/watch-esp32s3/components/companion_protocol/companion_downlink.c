@@ -660,7 +660,7 @@ cp_downlink_status_t cp_downlink_on_chunk(cp_downlink_session_t *s,
     if (s->expected_device_id[0] != '\0' && strcmp(out_msg->device_id, s->expected_device_id) != 0) {
         return CP_DL_ERR_DEVICE_MISMATCH;
     }
-    if (out_msg->timestamp_ms - now_wall_ms > CP_DL_MAX_FUTURE_SKEW_MS) {
+    if (now_wall_ms > 0 && out_msg->timestamp_ms - now_wall_ms > CP_DL_MAX_FUTURE_SKEW_MS) {
         return CP_DL_ERR_FUTURE_SKEW;
     }
     if (now_mono_ms < frame_started_ms || now_mono_ms - frame_started_ms > (int64_t)out_msg->ttl_ms) {
@@ -697,7 +697,7 @@ cp_reflex_kind_t cp_reflex_classify(const char *command, cp_reflex_result_t *out
     norm[n] = '\0';
     if (n == 0) return CP_REFLEX_UNKNOWN;
 
-    if (strcmp(norm, "status") == 0 || strcmp(norm, "battery") == 0) {
+    if (strcmp(norm, "status") == 0 || strcmp(norm, "battery") == 0 || strcmp(norm, "comp.next") == 0) {
         if (out != NULL) {
             out->kind = CP_REFLEX_LOCAL_ONLY;
             strncpy(out->local_cmd, norm, sizeof(out->local_cmd) - 1);

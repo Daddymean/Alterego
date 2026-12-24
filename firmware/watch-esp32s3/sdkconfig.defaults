@@ -22,3 +22,6 @@ CONFIG_BT_NIMBLE_SVC_GAP_DEVICE_NAME="Alterego Watch"
 
 # Wake word: null backend by default (see main/Kconfig.projbuild and README license check).
 CONFIG_COMPANION_WAKE_WORD_NONE=y
+
+# LE SC Numeric Comparison (6-digit code displayed on AMOLED watch screen).
+CONFIG_COMPANION_BLE_NUMERIC_COMPARISON=y

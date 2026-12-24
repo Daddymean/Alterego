@@ -112,4 +112,33 @@ class CompanionDownlinkTest {
         assertFalse(queue.hasPending())
         assertNull(queue.nextChunkToSend())
     }
+
+    @Test
+    fun compSyncCodecChunksAtMtu23And247AndEnqueuesSequentially() {
+        val sample = ByteArray(100) { ('A'.code + (it % 26)).toByte() }
+        val mtu23Chunks = CompanionCompSyncCodec.chunk(sample, snapshotId = 9, maxNotificationPayloadBytes = 20)
+        assertEquals(7, mtu23Chunks.size)
+        assertEquals(COMPANION_COMP_SYNC_MAGIC_V1, mtu23Chunks.first()[0])
+        assertEquals(9.toByte(), mtu23Chunks.first()[1])
+        assertEquals(COMPANION_COMP_FLAG_START.toByte(), mtu23Chunks.first()[2])
+        assertEquals(0.toByte(), mtu23Chunks.first()[3])
+        assertEquals(COMPANION_COMP_FLAG_END.toByte(), mtu23Chunks.last()[2])
+        assertEquals(6.toByte(), mtu23Chunks.last()[3])
+
+        val singleChunk = CompanionCompSyncCodec.chunk(sample, snapshotId = 2, maxNotificationPayloadBytes = 244)
+        assertEquals(1, singleChunk.size)
+        assertEquals((COMPANION_COMP_FLAG_START or COMPANION_COMP_FLAG_END).toByte(), singleChunk[0][2])
+
+        val queue = CompanionOutboundQueue("phone-01", wallClock = { 1_766_000_000_000L })
+        assertEquals(7, queue.enqueueCompSnapshot(sample, attMtu = 23))
+        var count = 0
+        var chunk = queue.nextChunkToSend()
+        while (chunk != null) {
+            assertEquals(COMPANION_COMP_SYNC_MAGIC_V1, chunk[0])
+            count++
+            chunk = queue.onChunkWritten(true)
+        }
+        assertEquals(7, count)
+        assertFalse(queue.hasPending())
+    }
 }

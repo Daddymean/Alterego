@@ -1,6 +1,6 @@
 /*
- * 410x502 Waveshare ESP32-S3-Touch-AMOLED-2.06 (CO5300) pure-C11 somatic HUD
- * framebuffer renderer. Zero external dependencies, zero dynamic allocations.
+ * BMP writer wrapper around the shared firmware/watch-esp32s3/components/somatic_hud
+ * renderer so the host simulator and ESP32-S3 firmware render identical pixels.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -9,17 +9,12 @@
 
 #include <stdint.h>
 
-#include "companion_downlink.h"
+#include "somatic_hud.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define SOMATIC_HUD_WIDTH 410
-#define SOMATIC_HUD_HEIGHT 502
-#define SOMATIC_HUD_FB_BYTES (SOMATIC_HUD_WIDTH * SOMATIC_HUD_HEIGHT * 3)
-
-void somatic_hud_render(const cp_hud_state_t *hud, uint8_t rgb_out[SOMATIC_HUD_FB_BYTES]);
 int somatic_hud_write_bmp(const char *path, const uint8_t rgb[SOMATIC_HUD_FB_BYTES]);
 
 #ifdef __cplusplus

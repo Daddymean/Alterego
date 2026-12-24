@@ -129,8 +129,72 @@ int main(int argc, char **argv)
         }
     }
 
-    /* Framebuffer center-top background on corner must be true black (#000000). */
+    /* Framebuffer corner outside rounded bezel mask must be true black (#000000). */
     CHECK(fb[0] == 0 && fb[1] == 0 && fb[2] == 0);
+
+    /* Verify RGB565-BE band rendering matches full RGB888 frame quantized to RGB565. */
+    somatic_hud_view_t base_view;
+    memset(&base_view, 0, sizeof(base_view));
+    base_view.hud = session.hud;
+    base_view.battery_pct = 84u;
+    base_view.ble_ready = true;
+    base_view.bonded = true;
+    somatic_hud_render_view_rgb888(&base_view, fb);
+
+    uint8_t band[SOMATIC_HUD_WIDTH * SOMATIC_HUD_BAND_MAX_ROWS * 2];
+    for (int y0 = 0; y0 < SOMATIC_HUD_HEIGHT; y0 += SOMATIC_HUD_BAND_MAX_ROWS) {
+        int bh = SOMATIC_HUD_HEIGHT - y0;
+        if (bh > SOMATIC_HUD_BAND_MAX_ROWS) bh = SOMATIC_HUD_BAND_MAX_ROWS;
+        somatic_hud_render_view_band_rgb565be(&base_view, y0, bh, band);
+        for (int dy = 0; dy < bh; dy++) {
+            for (int x = 0; x < SOMATIC_HUD_WIDTH; x++) {
+                size_t s8 = (size_t)(((y0 + dy) * SOMATIC_HUD_WIDTH + x) * 3);
+                size_t s16 = (size_t)((dy * SOMATIC_HUD_WIDTH + x) * 2);
+                uint8_t exp_hi = (uint8_t)((fb[s8] & 0xF8u) | (fb[s8 + 1u] >> 5));
+                uint8_t exp_lo = (uint8_t)(((fb[s8 + 1u] & 0x1Cu) << 3) | (fb[s8 + 2u] >> 3));
+                CHECK(band[s16] == exp_hi && band[s16 + 1u] == exp_lo);
+            }
+        }
+    }
+
+    /* Frame 11: 6-digit Numeric Comparison pairing prompt */
+    somatic_hud_view_t pair_view;
+    memset(&pair_view, 0, sizeof(pair_view));
+    pair_view.battery_pct = 91u;
+    pair_view.pairing_active = true;
+    pair_view.pairing_passkey = 482910u;
+    somatic_hud_render_view_rgb888(&pair_view, fb);
+    snprintf(path, sizeof(path), "%s/11_pairing_numcmp.bmp", out_dir);
+    CHECK(somatic_hud_write_bmp(path, fb) == 0);
+    check_bmp_header(path);
+    CHECK(somatic_hud_hit_test(&pair_view, 120, 384) == SOMATIC_TOUCH_PAIR_CONFIRM);
+    CHECK(somatic_hud_hit_test(&pair_view, 290, 384) == SOMATIC_TOUCH_PAIR_REJECT);
+    CHECK(somatic_hud_hit_test(&pair_view, 5, 5) == SOMATIC_TOUCH_NONE);
+
+    /* Frame 12: Offline /comp triage card */
+    somatic_hud_view_t comp_view;
+    memset(&comp_view, 0, sizeof(comp_view));
+    comp_view.battery_pct = 72u;
+    comp_view.charging = true;
+    comp_view.show_comp_card = true;
+    strncpy(comp_view.comp_title, "Lot 42 Gold Ring 14K", sizeof(comp_view.comp_title) - 1u);
+    strncpy(comp_view.comp_ceiling, "BUY <= $381.85", sizeof(comp_view.comp_ceiling) - 1u);
+    somatic_hud_render_view_rgb888(&comp_view, fb);
+    snprintf(path, sizeof(path), "%s/12_offline_comp.bmp", out_dir);
+    CHECK(somatic_hud_write_bmp(path, fb) == 0);
+    check_bmp_header(path);
+    CHECK(somatic_hud_hit_test(&comp_view, 120, 384) == SOMATIC_TOUCH_BID_CURRENT);
+    CHECK(somatic_hud_hit_test(&comp_view, 290, 384) == SOMATIC_TOUCH_COMP_NEXT);
+
+    /* Thinking & somatic touch bar mappings */
+    somatic_hud_view_t think_view;
+    memset(&think_view, 0, sizeof(think_view));
+    think_view.hud.screen_state = CP_HUD_THINKING;
+    CHECK(somatic_hud_hit_test(&think_view, 200, 384) == SOMATIC_TOUCH_BARGE_IN);
+    think_view.hud.screen_state = CP_HUD_READY;
+    think_view.hud.has_somatic = true;
+    CHECK(somatic_hud_hit_test(&think_view, 120, 384) == SOMATIC_TOUCH_LOT_CONFIRM);
+    CHECK(somatic_hud_hit_test(&think_view, 290, 384) == SOMATIC_TOUCH_LOT_PASS);
 
     free(fb);
     printf("%s: %d checks, %d failures\n", g_failures == 0 ? "PASSED" : "FAILED", g_checks, g_failures);

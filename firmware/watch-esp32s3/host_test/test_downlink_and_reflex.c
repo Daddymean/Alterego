@@ -173,6 +173,30 @@ static void test_strict_validation_and_guards(void)
     const char *bad_utf8_json =
         "{\"v\":1,\"dev\":\"phone-01\",\"ep\":1,\"seq\":1,\"ts\":1766000000000,\"ttl_ms\":5000,\"type\":\"reply\",\"body\":{\"turn\":1,\"text\":\"\xFF\xFE\",\"final\":true}}";
     CHECK(cp_downlink_decode((const uint8_t *)bad_utf8_json, strlen(bad_utf8_json), &msg) == CP_DL_ERR_INVALID_UTF8);
+
+    /* Unsynced RTC (now_wall_ms == 0) MUST accept realistic phone epoch-ms ts,
+     * while still enforcing monotonic TTL and synced future-skew rejection. */
+    cp_downlink_reset(&s);
+    const char *real_ts =
+        "{\"v\":1,\"dev\":\"phone-01\",\"ep\":5,\"seq\":1,\"ts\":1766500000000,\"ttl_ms\":5000,\"type\":\"state\",\"body\":{\"state\":\"ready\"}}";
+    CHECK(send_framed(&s, real_ts, 10, 247, true, 500, 0, &msg) == CP_DL_OK);
+    CHECK(s.hud.screen_state == CP_HUD_READY);
+
+    cp_chunker_t ttl_chunker;
+    const char *real_ts_short_ttl =
+        "{\"v\":1,\"dev\":\"phone-01\",\"ep\":5,\"seq\":2,\"ts\":1766500000000,\"ttl_ms\":40,\"type\":\"state\",\"body\":{\"state\":\"thinking\"}}";
+    CHECK(cp_chunker_init(&ttl_chunker, (const uint8_t *)real_ts_short_ttl, strlen(real_ts_short_ttl), 11, 23) == CP_OK);
+    int64_t unsync_t = 1000;
+    cp_downlink_status_t unsync_last = CP_DL_INCOMPLETE;
+    while (cp_chunker_next(&ttl_chunker, pkt, sizeof(pkt), &pkt_len) == CP_OK) {
+        unsync_last = cp_downlink_on_chunk(&s, pkt, pkt_len, true, unsync_t, 0, &msg);
+        unsync_t += 60;
+    }
+    CHECK(unsync_last == CP_DL_ERR_EXPIRED_TTL);
+
+    const char *real_ts_future =
+        "{\"v\":1,\"dev\":\"phone-01\",\"ep\":5,\"seq\":3,\"ts\":1766500002001,\"ttl_ms\":5000,\"type\":\"state\",\"body\":{\"state\":\"idle\"}}";
+    CHECK(send_framed(&s, real_ts_future, 12, 247, true, 2000, 1766500000000LL, &msg) == CP_DL_ERR_FUTURE_SKEW);
 }
 
 static void test_tier0_reflex_classifier(void)
@@ -183,6 +207,8 @@ static void test_tier0_reflex_classifier(void)
     CHECK(strcmp(r.local_cmd, "status") == 0);
 
     CHECK(cp_reflex_classify("  BATTERY  ", &r) == CP_REFLEX_LOCAL_ONLY);
+    CHECK(cp_reflex_classify("comp.next", &r) == CP_REFLEX_LOCAL_ONLY);
+    CHECK(strcmp(r.local_cmd, "comp.next") == 0);
     CHECK(cp_reflex_classify("timer.60", &r) == CP_REFLEX_LOCAL_ONLY);
     CHECK(r.timer_seconds == 60u);
     CHECK(cp_reflex_classify("timer.300", &r) == CP_REFLEX_LOCAL_ONLY);

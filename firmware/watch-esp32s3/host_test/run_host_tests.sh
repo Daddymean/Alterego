@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
-# Host unit tests for firmware/watch-esp32s3/components/companion_protocol, plus a
-# byte-for-byte cross-check against the phone's Kotlin CompanionWireCodec /
-# CompanionFrameCodec / CompanionFrameAssembler.
-#
-# Needs: gcc. For the cross-check also kotlinc (on PATH, $KOTLINC, or
-# /workspace/hax/tools/kotlinc/bin/kotlinc). The cross-check is skipped (not
-# failed) if kotlinc is unavailable, unless REQUIRE_KOTLIN=1.
+# Host unit tests for firmware/watch-esp32s3/components/companion_protocol, plus
+# a type-checked GCC compile gate for all ESP-IDF main/*.c firmware files, plus
+# an optional kotlinc byte-for-byte cross-check against Android Kotlin codecs.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
@@ -27,6 +23,29 @@ cc="${CC:-gcc}"
   "$here/../components/companion_protocol/companion_downlink.c" \
   "$here/test_downlink_and_reflex.c" -o "$build/test_downlink_and_reflex"
 "$build/test_downlink_and_reflex"
+
+"$cc" -std=c11 -Wall -Wextra -Werror -Wconversion -pedantic -O1 -g \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I "$here/../components/companion_protocol/include" \
+  "$here/../components/companion_protocol/companion_protocol.c" \
+  "$here/../components/companion_protocol/companion_downlink.c" \
+  "$here/../components/companion_protocol/companion_runtime.c" \
+  "$here/test_watch_runtime.c" -o "$build/test_watch_runtime"
+"$build/test_watch_runtime"
+
+# Compile-check every ESP-IDF firmware source file against minimal v5.5 stub headers.
+fw_checks=0
+for src_c in "$here/../main/main.c" "$here/../main/ble_gatt_server.c" "$here/../main/wake_word_engine.c" "$here/../main/board_waveshare_206.c"; do
+  "$cc" -std=c11 -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L \
+    -Wall -Wextra -Werror -Wconversion -O1 -c \
+    -I "$here/idf_stubs" \
+    -I "$here/../components/companion_protocol/include" \
+    -I "$here/../components/somatic_hud/include" \
+    -I "$here/../main" \
+    "$src_c" -o "$build/$(basename "$src_c").o"
+  fw_checks=$((fw_checks + 1))
+done
+echo "PASSED: $fw_checks ESP-IDF main/*.c host compile checks, 0 failures"
 
 src="$root/app/src/main/java/com/example/data/companion"
 kotlin_srcs=("$src/CompanionEvent.kt" "$src/ble/CompanionBleProtocol.kt" "$src/ble/CompanionWireCodec.kt" "$here/kotlin/KotlinCrossCheck.kt")

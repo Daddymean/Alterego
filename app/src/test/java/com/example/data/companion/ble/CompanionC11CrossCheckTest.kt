@@ -2,18 +2,26 @@ package com.example.data.companion.ble
 
 import com.example.data.companion.CompanionAction
 import com.example.data.companion.CompanionEnvelope
+import com.example.data.grim.GrimFieldSourcing
+import com.example.data.grim.grimLocalCommand
 import java.io.File
 import java.nio.charset.StandardCharsets
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * Automated byte-for-byte parity check between the portable C11 watch firmware
- * core (`companion_protocol.c` / `companion_downlink.c`) and the Android Kotlin
- * codecs (`CompanionWireCodec` / `CompanionFrameCodec` / `CompanionDownlinkCodec`).
+ * core (`companion_protocol.c` / `companion_downlink.c` / `companion_runtime.c`)
+ * and the Android Kotlin codecs (`CompanionWireCodec` / `CompanionFrameCodec` /
+ * `CompanionDownlinkCodec` / `CompanionCompSyncCodec`).
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class CompanionC11CrossCheckTest {
 
     private fun findRepoRoot(): File {
@@ -203,5 +211,57 @@ class CompanionC11CrossCheckTest {
             """{"v":1,"dev":"watch-01","ep":1,"seq":1,"ts":1766000000000,"ttl_ms":5000,"type":"tap","body":{"target":"bid.current"}}""",
             CompanionWireCodec.encode(sampleTap).toString(StandardCharsets.UTF_8)
         )
+    }
+
+    @Test
+    fun kotlinCompExportSyncsAndVerifiesInsideC11WatchRuntime() {
+        val root = findRepoRoot()
+        val gccCheck = runCatching {
+            ProcessBuilder("gcc", "--version").start().waitFor() == 0
+        }.getOrDefault(false)
+        assumeTrue("gcc not available on host; skipping C11 comp-sync check", gccCheck)
+
+        GrimFieldSourcing.resetForTest()
+        try {
+            grimLocalCommand("/comp save 14K Gold Ring Lot 42 | sold=645 low=500 high=750 fees=13% ship=15.65")
+            grimLocalCommand("/comp save Sterling Silver Chain | sold=155 low=120 high=180 fees=13% ship=14.85")
+            val exportJson = grimLocalCommand("/comp export")!!
+            val exportBytes = exportJson.toByteArray(StandardCharsets.UTF_8)
+            assertTrue("Export exceeded 4096 B: ${exportBytes.size}", exportBytes.size in 1..COMPANION_MAX_COMP_SNAPSHOT_BYTES)
+
+            // Chunk at minimum BLE MTU 23 (20 B ATT payload = 16 B data/chunk) via Kotlin 0xC2 codec.
+            val chunks = CompanionCompSyncCodec.chunk(exportBytes, snapshotId = 5, maxNotificationPayloadBytes = 20)
+            assertTrue("Expected multi-chunk 0xC2 stream at MTU 23", chunks.size > 10)
+
+            val buildDir = File(root, "firmware/watch-esp32s3/host_test/build")
+            buildDir.mkdirs()
+            val hexFile = File(buildDir, "junit_comp_chunks.txt")
+            hexFile.writeText(chunks.joinToString("\n") { toHex(it) } + "\n")
+
+            val inc = File(root, "firmware/watch-esp32s3/components/companion_protocol/include")
+            val compDir = File(root, "firmware/watch-esp32s3/components/companion_protocol")
+            val hostTest = File(root, "firmware/watch-esp32s3/host_test")
+            val rtBin = File(buildDir, "junit_rt_crosscheck")
+
+            val compile = ProcessBuilder(
+                "gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wconversion",
+                "-I", inc.absolutePath,
+                File(compDir, "companion_protocol.c").absolutePath,
+                File(compDir, "companion_downlink.c").absolutePath,
+                File(compDir, "companion_runtime.c").absolutePath,
+                File(hostTest, "test_watch_runtime.c").absolutePath,
+                "-o", rtBin.absolutePath
+            ).redirectErrorStream(true).start()
+            val compileOut = compile.inputStream.bufferedReader().readText()
+            assertEquals("C11 runtime compile failed: $compileOut", 0, compile.waitFor())
+
+            val verifyProc = ProcessBuilder(rtBin.absolutePath, "--verify-comp", hexFile.absolutePath)
+                .redirectErrorStream(true).start()
+            val verifyOut = verifyProc.inputStream.bufferedReader().readText().trim()
+            assertEquals("C11 comp verification failed: $verifyOut", 0, verifyProc.waitFor())
+            assertTrue("Expected COMP_VERIFIED 2 in output: $verifyOut", verifyOut.startsWith("COMP_VERIFIED 2 "))
+        } finally {
+            GrimFieldSourcing.resetForTest()
+        }
     }
 }

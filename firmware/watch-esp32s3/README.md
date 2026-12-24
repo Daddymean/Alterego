@@ -4,9 +4,7 @@ Target board: **Waveshare ESP32-S3-Touch-AMOLED-2.06** (ESP32-S3R8, 8 MB octal P
 Phone: Pixel 10 Pro running Alterego (Companion Protocol Phase 1, PR #35).
 Protocol: [`docs/COMPANION_PROTOCOL.md`](../../docs/COMPANION_PROTOCOL.md).
 
-Status: **scaffold**. It builds for ESP32-S3 and its protocol core is host-tested and
-cross-checked against the phone's Kotlin codec. It has **not** been flashed or tested on a
-real watch or paired with a Pixel yet.
+Status: **Wave 3 integrated (hardware drivers + shared RGB565-BE HUD + `0xC2` offline comp cache + 6-digit Numeric Comparison pairing)**. Host-verified under ASan/UBSan and GCC `-Werror` stub compile-check; **not** yet flashed or tested on a real watch or paired with a Pixel.
 
 ## Scope cuts
 
@@ -21,13 +19,15 @@ real watch or paired with a Pixel yet.
 
 | Path | Purpose |
 | --- | --- |
-| `CMakeLists.txt`, `sdkconfig.defaults` | ESP-IDF v5.x project; BLE-only NimBLE peripheral, LE Secure Connections, legacy pairing off, bonds in NVS, preferred MTU 247 |
+| `CMakeLists.txt`, `sdkconfig.defaults` | ESP-IDF v5.x project; BLE-only NimBLE peripheral, LE SC Numeric Comparison, legacy pairing off, bonds in NVS, preferred MTU 247 |
 | `main/idf_component.yml` | Managed-component manifest (IDF only; esp-sr intentionally absent) |
-| `main/main.c` | Boot, NVS-backed epoch/device id, input queue, event send path |
-| `main/ble_gatt_server.c` | NimBLE GATT **peripheral**: advertises the companion service, LE SC bonding, encrypted notify |
+| `main/main.c` | Boot, NVS-backed epoch/device id/`comps` cache, RTC clock sync, input/ACK queue, `board_ui_task` (25 Hz touch/PMU/IMU/haptic/AMOLED loop) |
+| `main/ble_gatt_server.c` | NimBLE GATT **peripheral**: advertises `7b6a0001-...`, LE SC Numeric Comparison bonding, encrypted notify (`7b6a0002`), encrypted write (`7b6a0003` for `0xC1` downlink + `0xC2` comp sync) |
+| `main/board_waveshare_206.h/.c` | Native ESP-IDF v5.5 drivers: CO5300 QSPI 20-row DMA bands (`X_OFFSET=22`), FT3168/CST820B touch, AXP2101 battery/`PWR`, QMI8658C IMU, PCF85063 RTC, GPIO18 + optional DRV2605L haptics |
 | `main/wake_word_engine.c` | Wake-word interface: `null` backend (default) or optional esp-sr backend (off, license hold) |
-| `components/companion_protocol/` | Portable C11 core: v1 JSON encoder, 4-byte frame chunking, epoch/seq/frame-id state, UUID constants |
-| `host_test/` | Host unit tests and byte-for-byte cross-check against the Kotlin Phase 1 code |
+| `components/companion_protocol/` | Portable C11 core: v1 encoder, 4-byte framing, `companion_downlink.c` strict decoder/HUD/reflexes, `companion_runtime.c` (FIPS 180-4 SHA-256, `/comp export` cache, `0xC2` sync, ACK/sleep/haptic/timer/wrist-raise) |
+| `components/somatic_hud/` | Shared pure-C11 410×502 renderer (RGB565-BE bands + RGB888 host output) and bottom-bar touch hit-tester |
+| `host_test/` | ASan/UBSan unit tests (`protocol`, `downlink`, `runtime`), `idf_stubs/` GCC compile gate for all 4 `main/*.c` files, and Kotlin cross-check |
 
 ## BLE roles
 

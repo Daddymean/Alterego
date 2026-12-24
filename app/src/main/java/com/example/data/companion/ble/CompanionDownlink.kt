@@ -364,6 +364,7 @@ internal class CompanionOutboundQueue(
     private var epoch = 1L
     private var seq = 0L
     private var frameId = 0
+    private var snapshotId = 0
     private val pending = ArrayDeque<QueuedChunk>()
     private var inFlight = false
 
@@ -373,6 +374,24 @@ internal class CompanionOutboundQueue(
         seq = 0L
         pending.clear()
         inFlight = false
+    }
+
+    @Synchronized
+    fun enqueueCompSnapshot(
+        snapshotUtf8: ByteArray,
+        attMtu: Int = COMPANION_BLE_REQUESTED_MTU,
+    ): Int {
+        val clampedMtu = attMtu.coerceIn(COMPANION_BLE_MIN_MTU, COMPANION_BLE_MAX_MTU)
+        val chunks = CompanionCompSyncCodec.chunk(
+            payload = snapshotUtf8,
+            snapshotId = snapshotId and 0xFF,
+            maxNotificationPayloadBytes = clampedMtu - COMPANION_ATT_HEADER_BYTES,
+        )
+        snapshotId = (snapshotId + 1) and 0xFF
+        for (chunk in chunks) {
+            pending.addLast(QueuedChunk(turn = null, bytes = chunk))
+        }
+        return chunks.size
     }
 
     @Synchronized
@@ -447,5 +466,54 @@ internal class CompanionOutboundQueue(
     fun reset() {
         pending.clear()
         inFlight = false
+    }
+}
+
+internal const val COMPANION_COMP_SYNC_MAGIC_V1: Byte = 0xC2.toByte()
+internal const val COMPANION_COMP_FLAG_START: Int = 0x01
+internal const val COMPANION_COMP_FLAG_END: Int = 0x02
+internal const val COMPANION_MAX_COMP_SNAPSHOT_BYTES: Int = 4096
+
+/**
+ * 0xC2 chunked framing for pushing `/comp export` offline triage snapshots
+ * (up to 4096 UTF-8 bytes) to the watch over encrypted `7b6a0003-...` writes.
+ *
+ * Header: `[0xC2, snapshotId, flags, seq]`. At MTU 23 (16 B/chunk), 256 chunks
+ * (`seq = 0..255`) carry the full 4096-byte snapshot budget.
+ */
+internal object CompanionCompSyncCodec {
+    fun chunk(
+        payload: ByteArray,
+        snapshotId: Int,
+        maxNotificationPayloadBytes: Int,
+    ): List<ByteArray> {
+        require(payload.isNotEmpty()) { "comp snapshot payload must not be empty" }
+        require(payload.size <= COMPANION_MAX_COMP_SNAPSHOT_BYTES) {
+            "comp snapshot exceeds $COMPANION_MAX_COMP_SNAPSHOT_BYTES bytes"
+        }
+        require(snapshotId in 0..255) { "snapshotId out of range" }
+        val dataCap = maxNotificationPayloadBytes - COMPANION_FRAME_HEADER_BYTES
+        require(dataCap >= 1) { "MTU too small for 0xC2 header" }
+
+        val totalChunks = (payload.size + dataCap - 1) / dataCap
+        require(totalChunks in 1..256) { "comp snapshot exceeds 256-chunk limit" }
+
+        val result = ArrayList<ByteArray>(totalChunks)
+        var offset = 0
+        for (i in 0 until totalChunks) {
+            val len = minOf(dataCap, payload.size - offset)
+            var flags = 0
+            if (i == 0) flags = flags or COMPANION_COMP_FLAG_START
+            if (i == totalChunks - 1) flags = flags or COMPANION_COMP_FLAG_END
+            val pkt = ByteArray(COMPANION_FRAME_HEADER_BYTES + len)
+            pkt[0] = COMPANION_COMP_SYNC_MAGIC_V1
+            pkt[1] = snapshotId.toByte()
+            pkt[2] = flags.toByte()
+            pkt[3] = i.toByte()
+            System.arraycopy(payload, offset, pkt, COMPANION_FRAME_HEADER_BYTES, len)
+            result.add(pkt)
+            offset += len
+        }
+        return result
     }
 }

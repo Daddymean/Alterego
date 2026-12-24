@@ -81,6 +81,30 @@
       "kind": "c_fn",
       "claim": "Single-owner bond store policy never evicts an existing phone bond.",
       "sha256": "96234d934655041a29b0b7faf027748aeae60c2b2809e49036aaaad7f4931624"
+    },
+    {
+      "id": "c11-comp-cache-sha256",
+      "file": "firmware/watch-esp32s3/components/companion_protocol/companion_runtime.c",
+      "symbol": "cp_comp_cache_load_json",
+      "kind": "c_fn",
+      "claim": "Constant-time FIPS 180-4 SHA-256 check and atomic commit guard offline /comp export snapshots.",
+      "sha256": "a4eae7d7a51d3cccc9cb56224054ed65765c0322e99f287407008d695b64434f"
+    },
+    {
+      "id": "c11-watch-runtime-downlink",
+      "file": "firmware/watch-esp32s3/components/companion_protocol/companion_runtime.c",
+      "symbol": "cp_runtime_on_downlink",
+      "kind": "c_fn",
+      "claim": "Coordinates verified downlink receipt, AMOLED wake, non-blocking haptic schedule, and automatic TAP->ACK.",
+      "sha256": "1cf52ba0787d38a4655119ef676c4561629321e76ee5f7a55b86b963a12581b5"
+    },
+    {
+      "id": "c11-somatic-band-rgb565",
+      "file": "firmware/watch-esp32s3/components/somatic_hud/somatic_hud.c",
+      "symbol": "somatic_hud_render_view_band_rgb565be",
+      "kind": "c_fn",
+      "claim": "Zero-allocation 20-row RGB565-BE band renderer drives CO5300 QSPI DMA identically to the RGB888 host simulator.",
+      "sha256": "76b05f5e6e900ee93460cac4cdf6605135f20efa6794508bed80576a96cd8b05"
     }
   ]
 }

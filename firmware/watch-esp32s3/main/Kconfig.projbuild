@@ -17,4 +17,21 @@ config COMPANION_WAKE_WORD_ESP_SR
 
 endchoice
 
+config COMPANION_BLE_NUMERIC_COMPARISON
+    bool "Require 6-digit BLE LE SC Numeric Comparison pairing"
+    default y
+    help
+        Displays the 6-digit pairing code on the AMOLED screen and requires
+        confirmation via touch OK or BOOT short press before accepting a bond.
+
+config COMPANION_SCREEN_SLEEP_MS
+    int "AMOLED inactivity sleep timeout (ms)"
+    default 8000
+    range 2000 60000
+
+config COMPANION_AMOLED_SPI_HZ
+    int "CO5300 QSPI pixel clock (Hz)"
+    default 40000000
+    range 10000000 80000000
+
 endmenu

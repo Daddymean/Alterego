@@ -342,3 +342,28 @@ Sequential write pacing (`CompanionOutboundQueue`): only one GATT chunk is in fl
 - `ble_gatt_server.c`: `stored_bond_count()` inspects both `BLE_STORE_OBJ_TYPE_PEER_SEC` and `BLE_STORE_OBJ_TYPE_OUR_SEC` (failing closed on unreadable store).
 - `main.c`: `companion_watch_send()` releases `s_send_lock` via `goto out` on `cp_chunker_init()` failure.
 
+---
+
+# Phase 4 — Waveshare ESP32-S3 Hardware Integration & `0xC2` Offline Comp Sync
+
+Status: Implemented and host-verified on branch `antigravity/reflex-cortex-fusion` (ASan/UBSan C11 runtime + 205K-check RGB565-BE band parity + GCC compile gate across all 4 `main/*.c` files + JUnit Kotlin↔C11 cross-check). Not yet flashed on physical hardware.
+
+## 16. `0xC2` Offline `/comp export` Sync (`7b6a0003-...`)
+
+Writes starting with `0xC2` on the encrypted, bonded `7b6a0003-...` characteristic carry bounded `<= 4096 B` `/comp export` JSON snapshots:
+
+| Offset | Field | Bounds |
+| --- | --- | --- |
+| 0 | `magic` | `0xC2` |
+| 1 | `snapshot_id` | `0..255` |
+| 2 | `flags` | Bitmask: `0x01` = START, `0x02` = END (`0x03` for single-chunk) |
+| 3 | `seq` | Strictly increasing `0..255` (`256 × 16 = 4096 B` even at `MTU = 23`) |
+| 4..N | `data` | UTF-8 JSON slice |
+
+The watch validates strict UTF-8, `schema == 1`, `count <= 24`, constant-time FIPS 180-4 SHA-256 over the exact `"items":[...]` slice, and exact integer cent parsing before atomically committing to RAM and NVS (`comps` key). Unsynced watch RTC (`now_wall_ms == 0`) skips the `2,000 ms` future-skew comparison on `0xC1` downlink frames (while retaining strict monotonic TTL, security, device ID, and `(ep, seq)` guards) and syncs the watch/PCF85063 clock on the first valid phone frame.
+
+### Pairing, Sleep & Hardware Controls
+
+- **6-digit BLE LE SC Numeric Comparison** (`CONFIG_COMPANION_BLE_NUMERIC_COMPARISON=y` default): displays the 6-digit code on the AMOLED screen with touch `OK`/`NO` or `BOOT` short-press confirm. Holding `BOOT` (GPIO0) `>= 5 s` remains the sole path to delete the owner's bond.
+- **Zero-radio Tier-0 `comp.next` reflex:** cycles cached offline comps on the wrist without waking BLE.
+- **AMOLED Sleep & Sensors:** CO5300 QSPI 20-row RGB565-BE band flusher (22-column offset, even alignment, internal DMA SRAM), FT3168/CST820B touch hit-testing, AXP2101 battery/`PWR` short-press (barge-in `CANCEL` or sleep toggle), QMI8658C wrist-raise wake, PCF85063 UTC RTC, and GPIO18/optional DRV2605L non-blocking haptic pulse scheduler (`65 ms` ON / `55 ms` OFF).
