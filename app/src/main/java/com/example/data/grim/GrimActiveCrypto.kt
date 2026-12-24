@@ -106,50 +106,74 @@ internal fun grimActiveKey(sdkInt: Int, sealedFileExists: Boolean = false): Secr
     return GrimKeystoreKeys.open(sdkInt, sealedFileExists)
 }
 
-internal fun grimSeal(key: SecretKey, plaintext: ByteArray): ByteArray {
+internal fun grimSealDomain(
+    key: SecretKey,
+    magic: ByteArray,
+    version: Byte,
+    aad: ByteArray,
+    plaintext: ByteArray,
+    maxSealedBytes: Int = GRIM_ACTIVE_MAX_SEALED,
+    storeLabel: String = "Encrypted store"
+): ByteArray {
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
     cipher.init(Cipher.ENCRYPT_MODE, key)
-    cipher.updateAAD(ACTIVE_AAD)
+    cipher.updateAAD(aad)
     val iv = cipher.iv
     if (iv.size != IV_BYTES) {
         throw GrimActiveStorageException("AES-GCM did not supply a 12-byte IV.")
     }
     val ciphertext = cipher.doFinal(plaintext)
-    val sealed = ByteArray(ACTIVE_MAGIC_BYTES.size + 1 + iv.size + ciphertext.size)
-    ACTIVE_MAGIC_BYTES.copyInto(sealed)
-    sealed[ACTIVE_MAGIC_BYTES.size] = ACTIVE_VERSION
-    iv.copyInto(sealed, ACTIVE_MAGIC_BYTES.size + 1)
-    ciphertext.copyInto(sealed, ACTIVE_MAGIC_BYTES.size + 1 + iv.size)
-    if (sealed.size > GRIM_ACTIVE_MAX_SEALED) {
-        throw GrimActiveStorageException("Encrypted store exceeds its size limit.")
+    val sealed = ByteArray(magic.size + 1 + iv.size + ciphertext.size)
+    magic.copyInto(sealed)
+    sealed[magic.size] = version
+    iv.copyInto(sealed, magic.size + 1)
+    ciphertext.copyInto(sealed, magic.size + 1 + iv.size)
+    if (sealed.size > maxSealedBytes) {
+        throw GrimActiveStorageException("$storeLabel exceeds its size limit.")
     }
     return sealed
 }
 
-internal fun grimOpen(key: SecretKey, sealed: ByteArray): ByteArray {
-    if (sealed.size < GRIM_ACTIVE_MIN_SEALED || sealed.size > GRIM_ACTIVE_MAX_SEALED) {
-        throw GrimActiveStorageException("Encrypted store has an implausible size.")
+internal fun grimOpenDomain(
+    key: SecretKey,
+    magic: ByteArray,
+    version: Byte,
+    aad: ByteArray,
+    sealed: ByteArray,
+    maxSealedBytes: Int = GRIM_ACTIVE_MAX_SEALED,
+    storeLabel: String = "Encrypted store",
+    magicLabel: String = "a Grim active vault"
+): ByteArray {
+    val minSealed = magic.size + 1 + IV_BYTES + GCM_TAG_BYTES
+    if (sealed.size < minSealed || sealed.size > maxSealedBytes) {
+        throw GrimActiveStorageException("$storeLabel has an implausible size.")
     }
-    if (!sealed.copyOfRange(0, ACTIVE_MAGIC_BYTES.size).contentEquals(ACTIVE_MAGIC_BYTES)) {
-        throw GrimActiveStorageException("Encrypted store is not a Grim active vault.")
+    if (!sealed.copyOfRange(0, magic.size).contentEquals(magic)) {
+        throw GrimActiveStorageException("$storeLabel is not $magicLabel.")
     }
-    if (sealed[ACTIVE_MAGIC_BYTES.size] != ACTIVE_VERSION) {
+    if (sealed[magic.size] != version) {
         throw GrimActiveStorageException(
-            "Unsupported encrypted store version ${sealed[ACTIVE_MAGIC_BYTES.size]}."
+            "Unsupported encrypted store version ${sealed[magic.size]}."
         )
     }
-    val ivStart = ACTIVE_MAGIC_BYTES.size + 1
+    val ivStart = magic.size + 1
     val iv = sealed.copyOfRange(ivStart, ivStart + IV_BYTES)
     val body = sealed.copyOfRange(ivStart + IV_BYTES, sealed.size)
     try {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-        cipher.updateAAD(ACTIVE_AAD)
+        cipher.updateAAD(aad)
         return cipher.doFinal(body)
     } catch (e: AEADBadTagException) {
-        throw GrimActiveStorageException("Encrypted store is damaged or the key does not match.")
+        throw GrimActiveStorageException("$storeLabel is damaged or the key does not match.")
     }
 }
+
+internal fun grimSeal(key: SecretKey, plaintext: ByteArray): ByteArray =
+    grimSealDomain(key, ACTIVE_MAGIC_BYTES, ACTIVE_VERSION, ACTIVE_AAD, plaintext)
+
+internal fun grimOpen(key: SecretKey, sealed: ByteArray): ByteArray =
+    grimOpenDomain(key, ACTIVE_MAGIC_BYTES, ACTIVE_VERSION, ACTIVE_AAD, sealed)
 
 /**
  * Temp file, fsync, then same-directory atomic rename. A failure deletes the

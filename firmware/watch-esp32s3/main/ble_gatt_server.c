@@ -60,13 +60,19 @@ static SemaphoreHandle_t s_bond_lock; /* serialises bond checks with the explici
  * cannot hold the only connection slot (MAX_CONNECTIONS=1) indefinitely. */
 #define PAIRING_TIMEOUT_US (15LL * 1000 * 1000)
 
+#include "companion_downlink.h"
+
+static cp_downlink_session_t s_downlink;
+
 static int stored_bond_count(void)
 {
-    int count = 0;
-    if (ble_store_util_count(BLE_STORE_OBJ_TYPE_PEER_SEC, &count) != 0) {
+    int peer_count = 0;
+    int our_count = 0;
+    if (ble_store_util_count(BLE_STORE_OBJ_TYPE_PEER_SEC, &peer_count) != 0 ||
+        ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &our_count) != 0) {
         return 1; /* fail closed: treat an unreadable store as bonded */
     }
-    return count;
+    return peer_count > our_count ? peer_count : our_count;
 }
 
 static bool bond_stored(void)
@@ -125,10 +131,23 @@ static int phone_chr_access(uint16_t conn_handle, uint16_t attr_handle,
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
         return BLE_ATT_ERR_UNLIKELY;
     }
-    if (!link_is_bonded_encrypted(conn_handle)) {
+    bool secure = link_is_bonded_encrypted(conn_handle);
+    if (!secure) {
         return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
     }
-    /* Reserved for phone -> watch messages (state/reply/supersede): schema not defined yet. */
+    uint8_t packet[CP_MAX_PACKET_BYTES];
+    uint16_t pkt_len = 0;
+    if (ble_hs_mbuf_to_flat(ctxt->om, packet, sizeof(packet), &pkt_len) != 0) {
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
+    cp_downlink_msg_t msg;
+    int64_t now_mono_ms = esp_timer_get_time() / 1000LL;
+    cp_downlink_status_t st = cp_downlink_on_chunk(&s_downlink, packet, pkt_len, secure, now_mono_ms, 0, &msg);
+    if (st == CP_DL_OK) {
+        ESP_LOGI(TAG, "downlink accepted type=%d", (int)msg.type);
+    } else if (st != CP_DL_INCOMPLETE) {
+        ESP_LOGW(TAG, "downlink dropped status=%d", (int)st);
+    }
     return 0;
 }
 
@@ -195,6 +214,7 @@ static void drop_link_state(void)
     s_subscribed = false;
     s_notify_requested = false;
     s_secure = false;
+    cp_downlink_reset(&s_downlink);
 }
 
 static int gap_event(struct ble_gap_event *event, void *arg)
@@ -416,6 +436,7 @@ int companion_ble_start(void)
         return -1;
     }
 
+    cp_downlink_init(&s_downlink, "");
     nimble_port_freertos_init(host_task);
     return 0;
 }
@@ -471,6 +492,7 @@ int companion_ble_clear_bond(void)
         ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
     }
     int rc = ble_store_clear();
+    cp_downlink_reset(&s_downlink);
     if (s_bond_lock != NULL) {
         xSemaphoreGive(s_bond_lock);
     }

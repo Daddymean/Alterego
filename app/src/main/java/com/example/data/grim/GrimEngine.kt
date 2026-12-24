@@ -18,17 +18,19 @@ internal enum class GrimModelStatus(val label: String) {
 
 // Exact commands never enter model context or persisted chat.
 internal enum class GrimCommand(val command: String) {
-    HELP("/help"), PRIVACY("/privacy"), COUNT("/count"), STATS("/stats"), RESET("/stats reset");
+    HELP("/help"), PRIVACY("/privacy"), COUNT("/count"), STATS("/stats"), RESET("/stats reset"), AUDIT("/audit");
 
     fun result(savedTurns: Int): String = when (this) {
         RESET -> {
             GrimPerformance.session.reset()
             GrimTrafficWindow.session.reset()
+            GrimNetworkAuditLog.session.resetWindow()
             "Timing and app traffic window reset. Chat and memories are unchanged."
         }
-        STATS -> GrimPerformance.session.report() + "\n" + GrimTrafficWindow.session.report()
-        HELP -> "/remember topic = fact • /memory lists notes • /memory off or on • /correct topic = fact • /forget topic • /review revises the last answer • /calc 120 - 18 - 12 • /bid sell=120 premium=25 • /stats shows cost • /stats reset • /privacy • /count"
-        PRIVACY -> "Recent chat is used. /memory off pauses note retrieval. Attached topic names stay in chat until cleared. Memory and chat are encrypted on this device with the Android Keystore and stay separate from each other and from the journal. A recovery archive is written only to a destination you choose. No cloud upload or cloud fallback. Up to $GRIM_HISTORY_LIMIT exchanges stay on this device."
+        STATS -> GrimPerformance.session.report() + "\n" + GrimTrafficWindow.session.report() + "\n" + GrimNetworkAuditLog.session.summaryLine()
+        AUDIT -> GrimNetworkAuditLog.session.detailReport()
+        HELP -> "/remember topic = fact • /memory [off|on|hygiene] • /correct topic = fact • /forget topic • /review • /calc • /bid • /melt • /comp • /convert • /draft • /stats [reset] • /audit • /privacy • /count"
+        PRIVACY -> "Recent chat is used. /memory off pauses note retrieval. Attached topic names stay in chat until cleared. Memory, chat, network audit, and field comps are encrypted on this device with the Android Keystore and stay separate from each other and from the journal. A recovery archive is written only to a destination you choose. No cloud upload or cloud fallback. Up to $GRIM_HISTORY_LIMIT exchanges stay on this device."
         COUNT -> "$savedTurns of $GRIM_HISTORY_LIMIT exchanges saved on this device."
     }
 
@@ -71,8 +73,29 @@ private class NanoGrimEngine : GrimEngine {
 
     override suspend fun download() {
         GrimTrafficWindow.session.downloadRequested()
-        client.value.download().collect { update ->
-            if (update is DownloadStatus.DownloadFailed) throw update.e
+        GrimNetworkAuditLog.session.record(GrimAuditKind.MODEL_DOWNLOAD_START, "aicore://gemini-nano")
+        var totalBytes = 0L
+        try {
+            client.value.download().collect { update ->
+                when (update) {
+                    is DownloadStatus.DownloadProgress -> totalBytes = maxOf(totalBytes, update.totalBytesDownloaded)
+                    is DownloadStatus.DownloadFailed -> throw update.e
+                    else -> Unit
+                }
+            }
+            GrimNetworkAuditLog.session.record(
+                GrimAuditKind.MODEL_DOWNLOAD_COMPLETE,
+                "aicore://gemini-nano",
+                bytes = totalBytes
+            )
+        } catch (e: Exception) {
+            GrimNetworkAuditLog.session.record(
+                GrimAuditKind.MODEL_DOWNLOAD_FAILED,
+                "aicore://gemini-nano",
+                bytes = totalBytes,
+                detail = e.javaClass.simpleName
+            )
+            throw e
         }
     }
 
@@ -94,11 +117,21 @@ private class NanoGrimEngine : GrimEngine {
     }
 
     override suspend fun reply(history: List<GrimExchange>, message: String, memory: String): String {
-        if (message == "/review") return reviewGrimAnswer(history, memory, generate = ::infer)
-        val plan = GrimPerformance.session.measure(GrimStep.PLAN) {
-            GrimTurnPlanner.plan(message, history.isNotEmpty())
+        val result = if (message == "/review") {
+            reviewGrimAnswer(
+                history = history,
+                memory = memory,
+                checkpoints = GrimReviewCheckpointStore.session,
+                generate = ::infer
+            )
+        } else {
+            val plan = GrimPerformance.session.measure(GrimStep.PLAN) {
+                GrimTurnPlanner.plan(message, history.isNotEmpty())
+            }
+            generateGrimReply(history, message, plan, memory, generate = ::infer)
         }
-        return generateGrimReply(history, message, plan, memory, generate = ::infer)
+        GrimNetworkAuditLog.session.recordOfflineTurn()
+        return result
     }
 
     override fun close() {

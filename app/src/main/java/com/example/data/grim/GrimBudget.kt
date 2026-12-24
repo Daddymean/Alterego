@@ -9,8 +9,17 @@ internal data class GrimRequest(
     val prompt: String,
     val step: GrimStep,
     val target: Int,
-    val compact: (() -> String)? = null
-)
+    val compactCandidates: List<() -> String> = emptyList(),
+) {
+    constructor(
+        prompt: String,
+        step: GrimStep,
+        target: Int,
+        compact: (() -> String)?,
+    ) : this(prompt, step, target, listOfNotNull(compact))
+
+    val compact: (() -> String)? get() = compactCandidates.lastOrNull()
+}
 
 internal data class GrimAllocation(val prompt: String, val outputTokens: Int)
 internal class GrimContextOverflow : Exception()
@@ -31,13 +40,16 @@ internal class GrimBudget(
         }
         var prompt = request.prompt
         var room = available(prompt)
-        if (room < request.target && request.compact != null) {
-            val shorter = request.compact.invoke()
-            if (shorter.length < prompt.length) {
-                val alternative = available(shorter)
-                if (alternative > room) {
-                    prompt = shorter
-                    room = alternative
+        if (room < request.target && request.compactCandidates.isNotEmpty()) {
+            for (candidate in request.compactCandidates) {
+                val shorter = candidate.invoke()
+                if (shorter.isNotEmpty() && shorter.length < prompt.length) {
+                    val alternative = available(shorter)
+                    if (alternative > room) {
+                        prompt = shorter
+                        room = alternative
+                        if (room >= request.target) break
+                    }
                 }
             }
         }

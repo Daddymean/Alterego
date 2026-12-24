@@ -20,6 +20,14 @@ cc="${CC:-gcc}"
   "$here/test_companion_protocol.c" -o "$build/test_companion_protocol"
 "$build/test_companion_protocol"
 
+"$cc" -std=c11 -Wall -Wextra -Werror -Wconversion -pedantic -O1 -g \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I "$here/../components/companion_protocol/include" \
+  "$here/../components/companion_protocol/companion_protocol.c" \
+  "$here/../components/companion_protocol/companion_downlink.c" \
+  "$here/test_downlink_and_reflex.c" -o "$build/test_downlink_and_reflex"
+"$build/test_downlink_and_reflex"
+
 src="$root/app/src/main/java/com/example/data/companion"
 kotlin_srcs=("$src/CompanionEvent.kt" "$src/ble/CompanionBleProtocol.kt" "$src/ble/CompanionWireCodec.kt" "$here/kotlin/KotlinCrossCheck.kt")
 rm -rf "$build/kotlin"

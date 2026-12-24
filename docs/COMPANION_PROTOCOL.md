@@ -306,3 +306,39 @@ The ESPRESSIF MIT License grants permission "for use on all ESPRESSIF SYSTEMS pr
 That field-of-use limit means it is not plain MIT. esp-sr also ships WakeNet/MultiNet as
 prebuilt static libraries and binary model weights. Nothing from ESP-Skainet or esp-sr is
 vendored or declared in this scaffold. **Keith decides** whether that license is acceptable.
+
+---
+
+# Phase 3 — Phone-to-Watch Downlink, Somatic HUD & Tier-0 Reflex Grammar
+
+Status: Implemented on branch `antigravity/reflex-cortex-fusion` (Android Kotlin + portable C11 watch core + host ASan/UBSan tests).
+Code:
+- Android: `app/src/main/java/com/example/data/companion/ble/CompanionDownlink.kt`, `app/src/main/java/com/example/data/companion/CompanionReflexRouter.kt`
+- Watch C11: `firmware/watch-esp32s3/components/companion_protocol/include/companion_downlink.h`, `firmware/watch-esp32s3/components/companion_protocol/companion_downlink.c`
+
+## 15. Phone-to-Watch Downlink (`7b6a0003-...`)
+
+Writes on `7b6a0003-4f2d-4c8a-9e31-8b2d5a4c1001` require an encrypted, bonded link (`BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC`), reuse the 4-byte `0xC1` chunk header (max 512-byte UTF-8 JSON envelope), and reject unknown fields, duplicate keys, invalid UTF-8, floats, future skew `> 2,000 ms`, expired monotonic TTL, wrong `device_id`, and stale/duplicate `(ep, seq)`.
+
+Closed message set:
+
+| `type` | `body` | Watch Behavior |
+| --- | --- | --- |
+| `"state"` | `{"state":"idle"\|"listening"\|"thinking"\|"ready"}` | Updates screen state indicator |
+| `"reply"` | `{"turn":u32,"text":"<=280 code points","final":bool}` | Shows compact reply; `final:true` triggers 1 haptic pulse & `ready` state |
+| `"supersede"` | `{"turn":u32}` | Immediately clears matching displayed reply/somatic cue and ignores late frames for that turn |
+| `"somatic"` | `{"turn":u32,"cue":"buy"\|"negotiate"\|"pass"\|"caution","haptic":1..3,"edge":"#RRGGBB","label":"1..48 chars"}` | Sub-linguistic AMOLED edge wash + haptic pulse (`buy`=2 `#43A96E`, `negotiate`=1 `#D6A11E`, `pass`=3 `#D64545`, `caution`=1 `#4299DC`) |
+
+Sequential write pacing (`CompanionOutboundQueue`): only one GATT chunk is in flight at a time, advancing on `onCharacteristicWrite`. Enqueueing `supersede(turn)` drops any unsent chunks belonging to that stale turn. Disconnect, pairing change, or explicit bond clear resets both phone and watch downlink state.
+
+### Tier-0 Watch Offline Reflex Classifier (`cp_reflex_classify`)
+
+- **Local-only (`CP_REFLEX_LOCAL_ONLY`, zero radio):** `status`, `battery`, `timer.<seconds>` (e.g., `timer.60`, `timer.300`) execute locally on the watch without waking BLE.
+- **BLE Tap (`CP_REFLEX_BLE_TAP`):** `bid.current`, `lot.confirm`, `lot.pass`, `wake` emit a v1 `TAP` envelope with target to the phone (`CompanionReflexRouter`), handled deterministically with **0 LLM calls**.
+- **BLE Cancel (`CP_REFLEX_BLE_CANCEL`):** `barge_in`, `stop`, `cancel` emit a v1 `CANCEL` envelope triggering immediate phone-side barge-in.
+
+### Security & Bond Hardening
+
+- `ble_gatt_server.c`: `stored_bond_count()` inspects both `BLE_STORE_OBJ_TYPE_PEER_SEC` and `BLE_STORE_OBJ_TYPE_OUR_SEC` (failing closed on unreadable store).
+- `main.c`: `companion_watch_send()` releases `s_send_lock` via `goto out` on `cp_chunker_init()` failure.
+

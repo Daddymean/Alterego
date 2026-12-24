@@ -70,7 +70,8 @@ private fun InputStream.readAtMost(limit: Int): ByteArray {
 internal class GrimActiveStores(
     val history: GrimHistory,
     val memory: GrimMemory,
-    val vault: GrimActiveVault
+    val vault: GrimActiveVault,
+    val networkAudit: GrimNetworkAuditLog = GrimNetworkAuditLog()
 ) {
     fun exportTo(
         destination: GrimSelectedDestination,

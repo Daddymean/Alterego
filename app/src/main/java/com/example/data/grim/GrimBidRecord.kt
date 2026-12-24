@@ -267,7 +267,9 @@ internal fun bidCorrectResult(fields: Map<String, BigDecimal>): String {
             "${current.ceilingLabel} · record #${current.id} unchanged"
     }
     return try {
-        renderBidRecord(grimBidRecords.submit(updated, corrections), current)
+        val record = grimBidRecords.submit(updated, corrections)
+        publishBidSomatic(record, superseded = true)
+        renderBidRecord(record, current)
     } catch (_: ArithmeticException) {
         BID_USAGE
     }

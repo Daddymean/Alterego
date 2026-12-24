@@ -101,9 +101,17 @@ private fun openGrimActiveStoresOnSupportedApi(context: Context, key: SecretKey?
     } else {
         GrimActiveVault.openForTest(directory, sdkInt = Build.VERSION.SDK_INT, key = key, legacy = legacy)
     }
+    val activeKeyProvider: () -> SecretKey = {
+        key ?: grimActiveKey(Build.VERSION.SDK_INT, File(directory, "grim_active.grimact").isFile)
+    }
+    val auditStore = EncryptedFileGrimNetworkAuditStore(directory, keyProvider = activeKeyProvider)
+    GrimNetworkAuditLog.session.attachPersistentStore(auditStore)
+    val catalogStore = EncryptedFileGrimFieldCatalog(directory, keyProvider = activeKeyProvider)
+    GrimFieldSourcing.attachCatalogStore(catalogStore)
     return GrimActiveStores(
         history = GrimHistory(vault.preferences(GRIM_CHAT_PREFS)),
-        memory = GrimMemory(vault.preferences(GRIM_MEMORY_PREFS)),
-        vault = vault
+        memory = GrimMemory(vault.preferences(GRIM_MEMORY_PREFS), curator = GrimWorkingMemoryCurator()),
+        vault = vault,
+        networkAudit = GrimNetworkAuditLog.session
     )
 }

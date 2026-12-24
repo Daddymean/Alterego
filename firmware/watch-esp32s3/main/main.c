@@ -193,7 +193,7 @@ bool companion_watch_send(cp_action_type_t type, const char *tap_target, uint32_
     st = cp_chunker_init(&chunker, json, json_len, frame_id, companion_ble_link_mtu());
     if (st != CP_OK) {
         ESP_LOGW(TAG, "framing failed: %s", cp_status_str(st));
-        return false;
+        goto out;
     }
     uint8_t packet[CP_MAX_PACKET_BYTES];
     size_t packet_len = 0;

@@ -25,6 +25,8 @@ import android.os.ParcelUuid
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.example.data.companion.CompanionGate
+import com.example.data.grim.GrimAuditKind
+import com.example.data.grim.GrimNetworkAuditLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
@@ -159,6 +161,52 @@ internal class AndroidCompanionBleTransport(
         }
     }
 
+    private val outboundQueue = CompanionOutboundQueue("phone-01", wallClock = { System.currentTimeMillis() })
+    private var phoneWriteChar: BluetoothGattCharacteristic? = null
+
+    @SuppressLint("MissingPermission")
+    private fun sendNextDownlinkChunkLocked(gatt: BluetoothGatt?, chunk: ByteArray?) {
+        val ch = phoneWriteChar ?: return
+        if (gatt == null || chunk == null) return
+        if (!CompanionBlePermissions.hasConnectPermission(appContext)) return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                gatt.writeCharacteristic(ch, chunk, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+            } else {
+                @Suppress("DEPRECATION")
+                ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                @Suppress("DEPRECATION")
+                ch.value = chunk
+                @Suppress("DEPRECATION")
+                gatt.writeCharacteristic(ch)
+            }
+        } catch (_: SecurityException) {
+            handlePermissionRevoked()
+        }
+    }
+
+    /** Queues a phone-to-watch downlink frame (state, reply, supersede, or somatic cue). */
+    fun sendToWatch(action: CompanionDownlinkAction): Boolean {
+        val gatt = synchronized(lock) { activeGatt }
+        if (gatt == null || phoneWriteChar == null) return false
+        val mtu = when (val st = session.state()) {
+            is CompanionBleSession.State.Connected -> st.mtu
+            else -> COMPANION_BLE_MIN_MTU
+        }
+        val chunks = outboundQueue.enqueue(action, mtu)
+        GrimNetworkAuditLog.session.record(
+            GrimAuditKind.BLE_DOWNLINK_SENT,
+            gatt.device?.address ?: "watch-ble",
+            bytes = (chunks * 20).toLong(),
+            detail = action.javaClass.simpleName.lowercase(),
+        )
+        val first = outboundQueue.nextChunkToSend()
+        if (first != null) {
+            sendNextDownlinkChunkLocked(gatt, first)
+        }
+        return true
+    }
+
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             val address = gatt.device?.address
@@ -167,9 +215,15 @@ internal class AndroidCompanionBleTransport(
                     closeGattSafely(gatt)
                     return
                 }
+                GrimNetworkAuditLog.session.record(GrimAuditKind.BLE_CONNECTED, address, detail = "gatt_connected")
                 publishState()
                 requestMtuOrDiscover(gatt)
             } else {
+                phoneWriteChar = null
+                outboundQueue.reset()
+                if (address != null) {
+                    GrimNetworkAuditLog.session.record(GrimAuditKind.BLE_DISCONNECTED, address, detail = "status=$status")
+                }
                 closeGattSafely(gatt)
                 val delayMs = session.onDisconnectedOrFailed()
                 publishState()
@@ -194,6 +248,9 @@ internal class AndroidCompanionBleTransport(
             }
             val service = gatt.getService(COMPANION_SERVICE_UUID)
             val characteristic = service?.getCharacteristic(COMPANION_EVENT_CHAR_UUID)
+            phoneWriteChar = service?.getCharacteristic(COMPANION_PHONE_CHAR_UUID)?.takeIf {
+                (it.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
+            }
             val hasNotify = characteristic != null &&
                 (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
 
@@ -204,6 +261,18 @@ internal class AndroidCompanionBleTransport(
             publishState()
             if (!enableNotificationsSafely(gatt, characteristic)) {
                 handleGattFailure(gatt)
+            }
+        }
+
+        override fun onCharacteristicWrite(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int,
+        ) {
+            if (characteristic.uuid != COMPANION_PHONE_CHAR_UUID) return
+            val next = outboundQueue.onChunkWritten(status == BluetoothGatt.GATT_SUCCESS)
+            if (next != null) {
+                sendNextDownlinkChunkLocked(gatt, next)
             }
         }
 
@@ -268,6 +337,7 @@ internal class AndroidCompanionBleTransport(
             hasConnectPermission = hasConnect,
             hasScanPermission = hasScan,
         )
+        GrimNetworkAuditLog.session.record(GrimAuditKind.BLE_SESSION_START, "ble-companion", detail = "start")
         publishState()
 
         if (session.isStarted()) {
@@ -283,6 +353,8 @@ internal class AndroidCompanionBleTransport(
 
     /** Stops scanning, cancels pending reconnects, disconnects and closes any active GATT handle. */
     fun stop() {
+        phoneWriteChar = null
+        outboundQueue.reset()
         unregisterAdapterReceiverIfNeeded()
         teardownLinkAndJobs()
         session.stop()

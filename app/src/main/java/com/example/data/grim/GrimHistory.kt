@@ -30,6 +30,7 @@ internal class GrimHistory(private val preferences: SharedPreferences) {
     suspend fun save(exchanges: List<GrimExchange>) = withContext(Dispatchers.IO) {
         val edit = preferences.edit()
         if (exchanges.isEmpty()) {
+            GrimReviewCheckpointStore.session.clear()
             edit.remove("exchanges")
         } else {
             val json = JSONArray()

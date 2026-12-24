@@ -40,8 +40,33 @@ internal fun grimLocalCommand(input: String): String? {
     return when (command) {
         "/calc" -> calcResult(args)
         "/bid" -> bidResult(args)
+        "/melt", "/comp", "/convert", "/draft" -> GrimFieldSourcing.execute(command, args)
         else -> null
     }
+}
+
+internal fun publishBidSomatic(record: BidRecord, superseded: Boolean) {
+    val ask = record.inputs.ask
+    val cue = when {
+        record.ceiling.signum() < 0 -> GrimSomaticCue.PASS
+        ask != null && ask <= record.ceiling -> GrimSomaticCue.BUY
+        ask != null && ask > record.ceiling -> GrimSomaticCue.PASS
+        else -> GrimSomaticCue.NEGOTIATE
+    }
+    val hud = when {
+        record.ceiling.signum() < 0 -> "PASS (NO BID)"
+        ask != null && ask <= record.ceiling -> "BUY AT ${money(ask)} · LIMIT ${money(record.ceiling)}"
+        ask != null -> "PASS AT ${money(ask)} · LIMIT ${money(record.ceiling)}"
+        else -> "LIMIT ${money(record.ceiling)}"
+    }
+    GrimSomaticBridge.publish(
+        source = "bid",
+        cue = cue,
+        ceilingLabel = record.ceilingLabel,
+        hudLabel = hud,
+        summary = renderBidRecord(record, null),
+        supersedePrevious = superseded,
+    )
 }
 
 private fun calcResult(args: String): String {
@@ -100,7 +125,9 @@ private fun bidResult(args: String): String {
     // Arithmetic failures are invalid input, never a crash in the UI.
     return try {
         val prior = grimBidRecords.current()
-        renderBidRecord(grimBidRecords.submit(inputs), prior)
+        val record = grimBidRecords.submit(inputs)
+        publishBidSomatic(record, superseded = prior != null && prior.id != record.id)
+        renderBidRecord(record, prior)
     } catch (_: ArithmeticException) {
         BID_USAGE
     }
