@@ -55,6 +55,13 @@ import com.example.data.grim.createGrimEngine
 import com.example.data.grim.GrimActiveStores
 import com.example.data.grim.openGrimActiveStores
 import com.example.data.grim.grimLocalCommand
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material3.Surface
+import androidx.compose.ui.graphics.Color
+import com.example.data.grim.GrimSomaticBridge
+import com.example.data.grim.GrimSomaticCue
+import com.example.data.grim.GrimSourcingSignal
+import com.example.data.grim.GrimSovereignSoul
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -93,6 +100,13 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
     OfflineGrimScreen(dependencies, onExit)
 }
 
+internal interface GrimCompanionUiBridge {
+    fun bindCancelHandler(onCancel: () -> Unit) {}
+    fun unbindCancelHandler() {}
+    fun onTurnStarted() {}
+    fun onTurnCommitted(turnSeq: Long, reply: String) {}
+}
+
 // The Android UI test supplies synthetic history, notes and inference here;
 // production and replay then use the same submit, cancel, save and display path.
 internal data class GrimScreenDependencies(
@@ -101,6 +115,7 @@ internal data class GrimScreenDependencies(
     val saveHistory: suspend (List<GrimExchange>) -> Unit,
     val recall: suspend (String) -> GrimRecall,
     val runMemoryCommand: suspend (String) -> GrimMemoryResult,
+    val companionBridge: GrimCompanionUiBridge? = null,
 )
 
 @Composable
@@ -109,6 +124,12 @@ internal fun OfflineGrimScreen(dependencies: GrimScreenDependencies, onExit: () 
     DisposableEffect(engine) { onDispose { runCatching { engine.close() } } }
     val scope = rememberCoroutineScope()
     var exchanges by remember { mutableStateOf(emptyList<GrimExchange>()) }
+    var activeSignal by remember { mutableStateOf<GrimSourcingSignal?>(null) }
+    DisposableEffect(Unit) {
+        val listener: (GrimSourcingSignal) -> Unit = { signal -> activeSignal = signal }
+        GrimSomaticBridge.subscribe(listener)
+        onDispose { GrimSomaticBridge.unsubscribe(listener) }
+    }
     val list = rememberLazyListState()
     var readFailed by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
@@ -158,6 +179,15 @@ internal fun OfflineGrimScreen(dependencies: GrimScreenDependencies, onExit: () 
         if (committing) return
         pending?.let { gate.cancel(it) }
         replyJob?.cancel()
+    }
+    DisposableEffect(dependencies.companionBridge) {
+        dependencies.companionBridge?.bindCancelHandler {
+            if (!committing) {
+                cancelReply()
+                message = "Reply cancelled from watch. Your draft is still here."
+            }
+        }
+        onDispose { dependencies.companionBridge?.unbindCancelHandler() }
     }
     val leave = {
         modelJob?.cancel()
@@ -222,6 +252,38 @@ internal fun OfflineGrimScreen(dependencies: GrimScreenDependencies, onExit: () 
             TextButton(onClick = exit, enabled = !committing, modifier = Modifier.testTag("offline_grim_exit")) { Text("Back") }
             if (readFailed) TextButton(onClick = { reload++ }, enabled = !busy) { Text("Retry") }
             if (readFailed || exchanges.isNotEmpty()) TextButton(onClick = { clearDialog = true }, enabled = !busy) { Text("Clear chat") }
+        }
+        activeSignal?.let { signal ->
+            val accent = when (signal.cue) {
+                GrimSomaticCue.BUY -> Color(0xFF43A96E)
+                GrimSomaticCue.NEGOTIATE -> Color(0xFFD6A11E)
+                GrimSomaticCue.PASS -> Color(0xFFD64545)
+                GrimSomaticCue.CAUTION -> Color(0xFF4299DC)
+            }
+            Surface(
+                modifier = Modifier.fillMaxWidth().testTag("grim_somatic_banner"),
+                shape = MaterialTheme.shapes.small,
+                color = accent.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, accent),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(signal.hudLabel.ifBlank { signal.ceilingLabel }, style = MaterialTheme.typography.labelLarge, color = accent)
+                        Text(signal.ceilingLabel, style = MaterialTheme.typography.bodySmall)
+                    }
+                    TextButton(
+                        onClick = { message = grimLocalCommand("/draft confirm").orEmpty() },
+                        modifier = Modifier.testTag("grim_somatic_stage_draft"),
+                    ) { Text("Stage draft") }
+                    TextButton(
+                        onClick = { activeSignal = null },
+                        modifier = Modifier.testTag("grim_somatic_dismiss"),
+                    ) { Text("Dismiss") }
+                }
+            }
         }
         if (!modelRequested) {
             TextButton(onClick = { modelRequested = true }) { Text("Check on-device model") }
@@ -355,6 +417,7 @@ internal fun OfflineGrimScreen(dependencies: GrimScreenDependencies, onExit: () 
                 val ticket = gate.begin()
                 pending = ticket
                 val history = exchanges
+                dependencies.companionBridge?.onTurnStarted()
                 replyJob = scope.launch {
                     try {
                         val (reply, topics) = withTimeoutOrNull(if (review) 120_000L else 60_000L) {
@@ -372,14 +435,19 @@ internal fun OfflineGrimScreen(dependencies: GrimScreenDependencies, onExit: () 
                             message = "Review found no change. " + GrimPerformance.session.report()
                             return@launch
                         }
+                        val turn = GrimExchange(prompt, reply, topics)
                         val delivered = gate.deliver(
-                            ticket, GrimExchange(prompt, reply, topics), history,
+                            ticket, turn, history,
                             save = { updated ->
                                 committing = true
                                 message = "Saving reply…"
                                 GrimPerformance.session.measure(GrimStep.SAVE) { dependencies.saveHistory(updated) }
                             },
-                            publish = { exchanges = it },
+                            publish = {
+                                exchanges = it
+                                GrimSovereignSoul.session.appendExchange(turn)
+                                dependencies.companionBridge?.onTurnCommitted(ticket.sequence, reply)
+                            },
                         )
                         if (!delivered) return@launch
                         discarding = false

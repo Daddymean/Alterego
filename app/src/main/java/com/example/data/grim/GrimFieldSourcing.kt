@@ -531,6 +531,9 @@ internal object GrimFieldSourcing {
     private fun runComp(args: String): String {
         if (args.isBlank() || args.length > 400) return COMP_USAGE
         val trimmed = args.trim()
+        if (trimmed.equals("export", ignoreCase = true)) {
+            return exportCompSnapshot()
+        }
         if (trimmed.startsWith("save ", ignoreCase = true)) {
             val rest = trimmed.substring(5).trim()
             val pipe = rest.indexOf('|')
@@ -671,6 +674,12 @@ internal object GrimFieldSourcing {
                         nextDraftId = current.nextDraftId + 1L,
                     )
                 )
+                GrimSovereignSoul.session.append(
+                    kind = GrimVerbatimKind.SOURCING_DRAFT,
+                    title = "Draft #${draft.id} ${draft.cue.name}",
+                    body = "${draft.ceilingLabel} ${draft.summary} ${draft.note}".trim(),
+                    tags = listOf("draft", draft.source, draft.cue.name.lowercase(Locale.ROOT)),
+                )
                 val notePart = if (draft.note.isNotEmpty()) " — ${draft.note}" else ""
                 "Draft #${draft.id} saved (${draft.cue.name} · ${draft.ceilingLabel})$notePart."
             }
@@ -689,5 +698,40 @@ internal object GrimFieldSourcing {
             }
             else -> DRAFT_USAGE
         }
+    }
+
+    private fun exportCompSnapshot(): String {
+        val comps = catalogStore.load().comps.takeLast(24)
+        val items = JSONArray()
+        for (c in comps) {
+            val feeFactor = BigDecimal.ONE - c.feePercent.movePointLeft(2)
+            val net = (c.soldPrice * feeFactor - c.shipping).setScale(2, RoundingMode.HALF_UP)
+            val buyCeiling = (net * BigDecimal("0.70")).setScale(2, RoundingMode.HALF_UP)
+            val candidate = JSONObject()
+                .put("id", c.id)
+                .put("title", c.title.take(48))
+                .put("net", net.toPlainString())
+                .put("buy_max", buyCeiling.toPlainString())
+            // Keep wrist triage export strictly bounded <= 4096 UTF-8 bytes (including sha256 envelope).
+            if (items.toString().toByteArray(Charsets.UTF_8).size + candidate.toString().toByteArray(Charsets.UTF_8).size > 3800) {
+                break
+            }
+            items.put(candidate)
+        }
+        val itemsJson = items.toString()
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(itemsJson.toByteArray(Charsets.UTF_8))
+        val hex = buildString(digest.size * 2) {
+            for (b in digest) {
+                val v = b.toInt() and 0xFF
+                append("0123456789abcdef"[v ushr 4]).append("0123456789abcdef"[v and 0x0F])
+            }
+        }
+        return JSONObject()
+            .put("schema", 1)
+            .put("count", items.length())
+            .put("sha256", hex)
+            .put("items", items)
+            .toString()
     }
 }

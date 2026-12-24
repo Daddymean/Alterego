@@ -38,3 +38,28 @@ This branch integrates the permissive, low-bloat roadmap pillars into one cohesi
 - No Lua VM or `esp-sr` binary blobs on the ESP32-S3 watch.
 - No Kotlin/Gradle toolchain churn or new Maven runtime dependencies.
 - No cloud fallback added to Grim, field sourcing, or the watch link.
+
+## Wave 2 Additions
+
+6. **Sovereign Soul Phase 1 (`GrimSovereignSoul.kt`)**
+   - Immutable SHA-256 hash-chained verbatim archive sealed with domain-separated AES-GCM (`GRIMSOUL`, `grim_sovereign_soul.grimsoul`).
+   - Zero-plaintext in-memory Android SQLite FTS4 search index (`SQLiteDatabase.create(null)`) rebuildable deterministically via `/soul rebuild`.
+   - Commands: `/soul note`, `/soul search`, `/soul verify`, `/soul rebuild`. Auto-captures committed exchanges from `OfflineGrimScreen` and confirmed drafts from `/draft confirm`.
+
+7. **Offline Physical Key Recovery Ceremony (`GrimShamirRecovery.kt`)**
+   - Pure-Kotlin GF(2^8) Shamir `k-of-n` secret sharing (irreducible polynomial `0x11B`) with CRC32-checked printable paper/steel share codes (`GRIM1-<K>OF<N>-<IDX>-<HEX>-<CRC32>`).
+   - Verified end-to-end restoring a PBKDF2/AES-GCM recovery archive onto a clean store from any `k` shares while `k - 1` shares or single-character corruptions fail closed.
+
+8. **Overnight Charging+Idle Curator (`GrimOvernightCurator.kt`)**
+   - Deterministic synthetic regression gate (`/calc`, `/bid` Lot 42, `/melt`, zero-WAN audit, Sovereign Soul hash chain) + FTS4 rebuild + HITL morning approval queue (`/morning`, `/morning run`, `/morning approve <id>`, `/morning dismiss <id>`).
+   - Registered `GrimCuratorJobService` (`BIND_JOB_SERVICE`, `exported="false"`, zero new `<uses-permission>` entries) with `setRequiresCharging(true)`, `setRequiresDeviceIdle(true)`, and `NETWORK_TYPE_NONE`.
+
+9. **Live Somatic UI Strip, Watch Barge-In & `/comp export`**
+   - `OfflineGrimScreen.kt` displays an OKLab `grim_somatic_banner` with 1-tap `Stage draft` and `Dismiss` controls, binds `GrimCompanionUiBridge` watch `CANCEL` barge-in to `cancelReply()`, and notifies the watch strictly after `GrimReplyGate` saves and publishes.
+   - `/comp export` emits a bounded (`<= 4 KB`) SHA-256-digested JSON wrist triage snapshot.
+
+10. **410×502 Watch Somatic HUD Simulator, C11↔Kotlin Parity & Symbol-Hash Ledger**
+    - `tools/watch-somatic-sim/`: zero-dependency pure-C11 410×502 CO5300 framebuffer renderer & BMP writer linked directly against `companion_protocol.c` and `companion_downlink.c` under ASan/UBSan.
+    - `CompanionC11CrossCheckTest.kt`: executes C11 `--dump` vectors inside JUnit and asserts byte-for-byte parity between C11 and Kotlin uplink/downlink codecs.
+    - `tools/symbol-anchor/symbol_anchor.py` + `docs/evidence_ledger.json`: `ClickHouse/loom`-style Kotlin/C11 symbol-hash anchoring detecting refactor staleness on 10 critical invariants.
+

@@ -24,6 +24,7 @@ internal fun preferenceDraft(message: String): String? {
 internal class GrimMemory(
     private val prefs: SharedPreferences,
     private val curator: GrimWorkingMemoryCurator? = null,
+    private val overnightCurator: GrimOvernightCurator? = null,
 ) {
     // Colon cannot appear in user topic names, including notes from earlier builds.
     private val paused = ":paused"
@@ -53,6 +54,42 @@ internal class GrimMemory(
                     return@withContext GrimMemoryResult("Use /forget topic with an existing topic from /memory.", input)
                 check(prefs.edit().remove(key).commit())
                 "Forgot $key. Earlier chats are unchanged."
+            }
+            "/morning" -> {
+                val runner = overnightCurator ?: GrimOvernightCurator.session
+                val sub = args.substringBefore(' ').lowercase(Locale.ROOT)
+                val rest = args.substringAfter(' ', "").trim()
+                when (sub) {
+                    "", "list" -> runner.listReport()
+                    "run" -> {
+                        val notes = prefs.all
+                            .filterKeys { it != paused }
+                            .mapNotNull { (k, v) -> (v as? String)?.let { k to it } }
+                            .toMap()
+                        runner.runOvernightPass(notes, curator ?: GrimWorkingMemoryCurator()).message
+                    }
+                    "approve" -> {
+                        val id = rest.toLongOrNull() ?: return@withContext GrimMemoryResult("Use /morning approve <id>.")
+                        val prop = runner.takeProposal(id)
+                            ?: return@withContext GrimMemoryResult("No morning proposal #$id.")
+                        if (prop.suggestedCommand.startsWith("/forget ")) {
+                            val targetTopic = prop.suggestedCommand.removePrefix("/forget ").trim().lowercase(Locale.ROOT)
+                            if (prefs.contains(targetTopic)) {
+                                check(prefs.edit().remove(targetTopic).commit())
+                                "Approved #$id: forgot $targetTopic."
+                            } else {
+                                "Approved #$id: topic $targetTopic already removed."
+                            }
+                        } else {
+                            return@withContext GrimMemoryResult("Draft ready for #$id (${prop.topic}). Edit and submit:", prop.suggestedCommand)
+                        }
+                    }
+                    "dismiss" -> {
+                        val id = rest.toLongOrNull() ?: return@withContext GrimMemoryResult("Use /morning dismiss <id>.")
+                        runner.dismiss(id)
+                    }
+                    else -> "Use /morning, /morning run, /morning approve <id>, or /morning dismiss <id>."
+                }
             }
             "/memory" -> when (args.lowercase(Locale.ROOT)) {
                 "off" -> {

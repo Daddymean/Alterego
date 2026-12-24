@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "description": "ClickHouse/loom-style symbol-anchored evidence ledger for critical privacy, gate, recovery, Sovereign Soul, and watch protocol invariants.",
+  "anchors": [
+    {
+      "id": "crypto-domain-seal",
+      "file": "app/src/main/java/com/example/data/grim/GrimActiveCrypto.kt",
+      "symbol": "grimSealDomain",
+      "kind": "fun",
+      "claim": "Domain-separated AES-256-GCM sealing prevents cross-store ciphertext swaps.",
+      "sha256": "c5c6df3111256279ce2288bb288ef22940936def7f3e85f2cb0597860c9b2f25"
+    },
+    {
+      "id": "network-audit-sanitize",
+      "file": "app/src/main/java/com/example/data/grim/GrimNetworkAudit.kt",
+      "symbol": "sanitizeGrimAuditEndpoint",
+      "kind": "fun",
+      "claim": "Strips query/fragment/credentials from URLs and redacts BLE MAC addresses.",
+      "sha256": "3253a19caad9da195819d83cb860bed30a32d7a0f0f4cc1e9d88cdfb8d13e56f"
+    },
+    {
+      "id": "review-checkpoint-gate",
+      "file": "app/src/main/java/com/example/data/grim/GrimMemory.kt",
+      "symbol": "reviewGrimAnswer",
+      "kind": "fun",
+      "claim": "SHA-256-keyed CRITIQUE->REVISE recovery and multi-turn source anchoring.",
+      "sha256": "ffa74eb4482bc2102d7b462d3c1344159e6a00b410444a9199fbaa1e13cbd92e"
+    },
+    {
+      "id": "reply-delivery-gate",
+      "file": "app/src/main/java/com/example/data/grim/GrimReplyGate.kt",
+      "symbol": "GrimReplyGate",
+      "kind": "class",
+      "claim": "Single-claim delivery boundary blocks stale or cancelled turns from saving or publishing.",
+      "sha256": "489945818b835606d40fa7ad13ea99bec67fd58a79b7438c2c2fb1f8c15b82d9"
+    },
+    {
+      "id": "sovereign-soul-chain",
+      "file": "app/src/main/java/com/example/data/grim/GrimSovereignSoul.kt",
+      "symbol": "verifyGrimSoulChain",
+      "kind": "fun",
+      "claim": "Verifies SHA-256 hash chain over every immutable Sovereign Soul record.",
+      "sha256": "abb0054f1bcc0ecc00ab794a485d02a78b6ded01e44827ea40b7a762a19f4b72"
+    },
+    {
+      "id": "shamir-combine",
+      "file": "app/src/main/java/com/example/data/grim/GrimShamirRecovery.kt",
+      "symbol": "combine",
+      "kind": "fun",
+      "claim": "Exact GF(2^8) Lagrange interpolation with CRC32 validation and fail-closed thresholds.",
+      "sha256": "31ab5711372502b0548953dcf2d5d4cdf87725896bdd9ad961c24516755e31db"
+    },
+    {
+      "id": "companion-gate",
+      "file": "app/src/main/java/com/example/data/companion/CompanionGate.kt",
+      "symbol": "CompanionGate",
+      "kind": "class",
+      "claim": "Enforces device isolation, monotonic epoch/seq ordering, TTL, and barge-in cancellation.",
+      "sha256": "56cbc934b4d2dbafe38af7219be5b1a73d24decb4723f184cec59adadf9a7cfc"
+    },
+    {
+      "id": "companion-downlink-codec",
+      "file": "app/src/main/java/com/example/data/companion/ble/CompanionDownlink.kt",
+      "symbol": "CompanionDownlinkCodec",
+      "kind": "object",
+      "claim": "Strict closed-schema JSON codec for state/reply/supersede/somatic phone-to-watch frames.",
+      "sha256": "aea460ce17afa7b59072b7e5298753a6970f933850ab44ad82f1aee7d96765ab"
+    },
+    {
+      "id": "c11-downlink-hud",
+      "file": "firmware/watch-esp32s3/components/companion_protocol/companion_downlink.c",
+      "symbol": "cp_hud_apply",
+      "kind": "c_fn",
+      "claim": "Exact-turn supersede clearing and somatic edge/haptic state updates on ESP32-S3 watch.",
+      "sha256": "b2aa17eacfbe40db736eb60703b20e6a7b07ccdf575c2190a8171e01fc455d6c"
+    },
+    {
+      "id": "c11-bond-policy",
+      "file": "firmware/watch-esp32s3/components/companion_protocol/companion_protocol.c",
+      "symbol": "cp_bond_store_decision",
+      "kind": "c_fn",
+      "claim": "Single-owner bond store policy never evicts an existing phone bond.",
+      "sha256": "96234d934655041a29b0b7faf027748aeae60c2b2809e49036aaaad7f4931624"
+    }
+  ]
+}

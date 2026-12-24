@@ -41,6 +41,7 @@ internal fun grimLocalCommand(input: String): String? {
         "/calc" -> calcResult(args)
         "/bid" -> bidResult(args)
         "/melt", "/comp", "/convert", "/draft" -> GrimFieldSourcing.execute(command, args)
+        "/soul" -> GrimSovereignSoul.session.executeCommand(args)
         else -> null
     }
 }

@@ -202,8 +202,24 @@ static void test_tier0_reflex_classifier(void)
     CHECK(cp_reflex_classify("", &r) == CP_REFLEX_UNKNOWN);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc > 1 && strcmp(argv[1], "--dump") == 0) {
+        const char *vectors[] = {
+            "{\"v\":1,\"dev\":\"phone-01\",\"ep\":3,\"seq\":1,\"ts\":1766000000000,\"ttl_ms\":5000,\"type\":\"state\",\"body\":{\"state\":\"thinking\"}}",
+            "{\"v\":1,\"dev\":\"phone-01\",\"ep\":3,\"seq\":2,\"ts\":1766000000000,\"ttl_ms\":5000,\"type\":\"reply\",\"body\":{\"turn\":9,\"text\":\"Buy \\\"Lot 42\\\"\\nMax $52\",\"final\":true}}",
+            "{\"v\":1,\"dev\":\"phone-01\",\"ep\":3,\"seq\":3,\"ts\":1766000000000,\"ttl_ms\":5000,\"type\":\"somatic\",\"body\":{\"turn\":10,\"cue\":\"buy\",\"haptic\":2,\"edge\":\"#43A96E\",\"label\":\"BUY <= $52 (+$32)\"}}",
+            "{\"v\":1,\"dev\":\"phone-01\",\"ep\":3,\"seq\":4,\"ts\":1766000000000,\"ttl_ms\":5000,\"type\":\"supersede\",\"body\":{\"turn\":10}}"
+        };
+        cp_downlink_msg_t msg;
+        for (size_t i = 0; i < sizeof(vectors) / sizeof(vectors[0]); i++) {
+            if (cp_downlink_decode((const uint8_t *)vectors[i], strlen(vectors[i]), &msg) != CP_DL_OK) {
+                return 1;
+            }
+            printf("DL %s\n", vectors[i]);
+        }
+        return 0;
+    }
     test_downlink_and_hud_flow();
     test_strict_validation_and_guards();
     test_tier0_reflex_classifier();

@@ -179,4 +179,18 @@ class GrimFieldSourcingTest {
         assertTrue(listing.contains("rare ="))
         assertTrue(listing.contains("active ="))
     }
+
+    @Test
+    fun compExportProducesBoundedSha256SignedTriageSnapshot() {
+        grimLocalCommand("/comp save Seiko 6139 Pogue | sold=700 low=500 high=900 fees=13% ship=15 cond=running")
+        grimLocalCommand("/comp save Sony Walkman TPS-L2 | sold=650 low=480 high=820 fees=13% ship=15 cond=working")
+
+        val exported = grimLocalCommand("/comp export")!!
+        val bytes = exported.toByteArray(Charsets.UTF_8)
+        assertTrue("Export must stay <= 4096 bytes for watch sync, got ${bytes.size}", bytes.size <= 4096)
+        assertTrue("Expected schema version 1: $exported", exported.contains("\"schema\":1"))
+        assertTrue("Expected sha256 digest: $exported", exported.contains("\"sha256\":\""))
+        assertTrue("Expected Seiko ceiling: $exported", exported.contains("Seiko 6139 Pogue"))
+        assertTrue("Expected Walkman ceiling: $exported", exported.contains("Sony Walkman TPS-L2"))
+    }
 }

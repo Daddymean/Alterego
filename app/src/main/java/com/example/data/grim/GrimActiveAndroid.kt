@@ -108,9 +108,15 @@ private fun openGrimActiveStoresOnSupportedApi(context: Context, key: SecretKey?
     GrimNetworkAuditLog.session.attachPersistentStore(auditStore)
     val catalogStore = EncryptedFileGrimFieldCatalog(directory, keyProvider = activeKeyProvider)
     GrimFieldSourcing.attachCatalogStore(catalogStore)
+    val soulStore = EncryptedFileGrimSovereignSoulStore(directory, keyProvider = activeKeyProvider)
+    GrimSovereignSoul.session.attachPersistentStore(soulStore)
     return GrimActiveStores(
         history = GrimHistory(vault.preferences(GRIM_CHAT_PREFS)),
-        memory = GrimMemory(vault.preferences(GRIM_MEMORY_PREFS), curator = GrimWorkingMemoryCurator()),
+        memory = GrimMemory(
+            vault.preferences(GRIM_MEMORY_PREFS),
+            curator = GrimWorkingMemoryCurator(),
+            overnightCurator = GrimOvernightCurator.session,
+        ),
         vault = vault,
         networkAudit = GrimNetworkAuditLog.session
     )
