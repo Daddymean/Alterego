@@ -150,8 +150,12 @@ class GrimFollowUpBenchmarkTest {
                     "lateUnicode" to (checklist.take(length) + " café"),
                     "labels" to plain.replace("sales before", "café\t  東京 １２３ before"),
                     "separator" to plain.replace("sales before", "café\t\u00a0  東京 before"),
+                    "nel" to plain.replace("sales before", "café\t\u0085  東京 before"),
+                    "wideSeparator" to plain.replace("sales before", "café\t\u202f  東京 before"),
                     "denseCjk" to "東京市場価格表".repeat(660)
                 )
+                // Long fixtures can still be compiling at the shorter warmup.
+                val warmup = if (length == 4600) 1000 else 250
                 for ((kind, text) in inputs) {
                     // Bound all forms to the same prose limit before adding labels.
                     val body = text.take(length + 5)
@@ -161,7 +165,7 @@ class GrimFollowUpBenchmarkTest {
                     val first = answer(6) + question
                     val repair = answer(7)
                     val performance = GrimPerformance()
-                    measure("prose=$length spacing=$kind", 250, repair) {
+                    measure("prose=$length spacing=$kind", warmup, repair) {
                         var calls = 0
                         val result = generateGrimReply(history, "Go deeper", performance = performance) {
                             calls++

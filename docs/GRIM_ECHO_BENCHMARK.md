@@ -240,3 +240,52 @@ The ASCII checklist lost some of the prior gain. Checking character categories
 can add work when letters are dense or a later character forces the regex.
 Results depend on warmup, host load and text mix. These are host allocations,
 not peak or retained memory. No model, battery or device measurements were used.
+
+## Latin-1 separators on December 24, 2026
+
+On `43614ab`, a single nonbreaking space sent the entire reply through
+the whitespace regex. The new scanner builds a 256-entry Boolean table
+once by matching that same regex against the Latin-1 range. The table
+contains no reply data. The scanner handles runs as it reads the string.
+For characters outside Latin-1 other than letters and digits, it switches
+to the platform matcher for the remaining text. If a run is in progress, the matcher
+starts at the beginning of that run so it still produces one space.
+Whole-string trimming and lowercasing stay unchanged.
+
+### Isolating the cost
+
+A separate host probe timed `GrimResponsePolicy.normalized` across the
+4,600-character scripted separator repair. For the spacing portion, time
+from before trim until immediately before lowercasing. For normalization,
+include lowercasing. Accumulate per turn, then take the median of 151
+turns after 700 warmups. These measurements overlap. Do not add them.
+
+| Elapsed per turn | Previous PR (`43614ab`) | Single pass |
+|---|---:|---:|
+| Trim and spacing | 254–287 µs | 117–125 µs |
+| All normalization | 331–383 µs | 184–223 µs |
+| Entire scripted turn | 388–450 µs | 239–295 µs |
+
+These are ranges across four probe medians per version. Dense Japanese
+prose showed a tradeoff in the same probe. Its normalization took
+292–306 µs before and 335–372 µs after. The probe adds overhead and is
+excluded from the regular benchmark and the app.
+
+### Comparing whole turns
+
+Use the same two benchmark methods and host setup described above. Copy
+this revision's benchmark into checkouts of A (`8647d9e`) and B (`43614ab`).
+C is this revision. The separator, nel and wideSeparator fixtures put U+00A0,
+U+0085 and U+202F respectively between a tab and two spaces in mixed prose.
+The last case exercises the full matcher. Each turn verifies both the answer
+and the number of calls. The 4,600-character spacing fixtures now warm up
+1,000 times to reduce variation observed at 250. Other spacing fixtures
+use 250 warmups. Each JVM measures 51 turns per case.
+
+[PR #42](https://github.com/Daddymean/Alterego/pull/42) tracks the comparison
+**main → previous PR → revised PR** using the median of
+five fresh JVM medians in order ABC, CAB, BCA, ACB, BAC. The host used
+`-Xbatch -XX:CICompilerCount=2 -Xmx512m` with both methods in each JVM.
+Thread allocations exclude the retained table and its initialization.
+They do not measure peak or retained memory. These scripted host timings
+cannot establish on-device usage frequency, inference quality or battery cost.

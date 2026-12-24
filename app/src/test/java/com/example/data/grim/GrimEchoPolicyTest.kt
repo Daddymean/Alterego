@@ -41,10 +41,10 @@ class GrimEchoPolicyTest {
         assertFalse(policy.echoes("Do not sell lot 42 for $50."))
     }
 
-    @Test fun spacingMatchesOriginalRuleAcrossAsciiAndUnicodeBoundaries() {
+    @Test fun spacingMatchesOriginalRuleAcrossLatin1AndUnicodeBoundaries() {
         val whitespace = Regex("""\s+""")
         fun original(s: String) = s.trim().replace(whitespace, " ").lowercase(Locale.ROOT)
-        val separators = (0..127).map { it.toChar().toString() } + listOf(
+        val separators = (0..255).map { it.toChar().toString() } + listOf(
             "", "   ", "\r\n", "\u0085", "\u00a0", "\u2003", "\u2028", "\u2029", "\u3000",
             "\u200b", "📦", "İ", "ΟΣ", "中", "a  b"
         )
@@ -78,6 +78,21 @@ class GrimEchoPolicyTest {
             assertFalse(policy.echoes("lot42 is not sold."))
             assertFalse(policy.echoes("lot 42 is sold."))
             assertFalse(policy.echoes("lot 42 is not sold!"))
+        }
+    }
+
+    @Test fun adjacentSeparatorsMatchPlatformRunsAcrossTheLatin1Boundary() {
+        val whitespace = Regex("""\s+""")
+        fun original(s: String) = s.trim().replace(whitespace, " ").lowercase(Locale.ROOT)
+        val units = listOf("\t", " ", "\u0085", "\u00a0", "ÿ", "Ā", "\u202f", "東京", "📦")
+        for (left in units) for (right in units) {
+            val raw = "A\t$left$right  B"
+            val key = original(raw)
+            val policy = GrimResponsePolicy(listOf(raw))
+            assertTrue(policy.echoes(key))
+            assertTrue(GrimResponsePolicy(listOf(key)).echoes(raw))
+            assertEquals(key == "a b", policy.echoes("a b"))
+            assertFalse(policy.echoes("ab"))
         }
     }
 
