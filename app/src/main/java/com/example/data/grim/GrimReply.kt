@@ -115,24 +115,54 @@ internal const val GRIM_DEPTH_LIMIT_MESSAGE =
 internal class GrimResponsePolicy(earlier: List<String>) {
     private companion object {
         val whitespace = Regex("""\s+""")
+
+        // Derive Latin-1 membership once. In particular, NEL and NBSP can
+        // match differently on Android and the host JVM.
+        val latin1Spaces = BooleanArray(256).apply {
+            val sample = CharArray(size) { it.toChar() }.concatToString()
+            val matcher = whitespace.toPattern().matcher(sample)
+            while (matcher.find()) fill(true, matcher.start(), matcher.end())
+        }
     }
 
     // This snapshot belongs only to the current follow-up and its optional repair.
     private val previous = earlier.map(::normalized)
 
+    private inline fun forEachSpaceRun(text: String, visit: (Int, Int) -> Unit) {
+        var start = -1
+        for (i in text.indices) {
+            val c = text[i]
+            if (c.code < latin1Spaces.size) {
+                if (latin1Spaces[c.code]) {
+                    if (start < 0) start = i
+                    continue
+                }
+            } else if (!c.isLetterOrDigit()) {
+                // The unknown character might extend a pending run. Let the
+                // platform handle that whole run and the rest of the string.
+                val matcher = whitespace.toPattern().matcher(text)
+                matcher.region(if (start < 0) i else start, text.length)
+                while (matcher.find()) visit(matcher.start(), matcher.end())
+                return
+            }
+            if (start >= 0) {
+                visit(start, i)
+                start = -1
+            }
+        }
+        if (start >= 0) visit(start, text.length)
+    }
+
     private fun normalized(text: String): String {
         val trimmed = text.trim()
         // Keep the platform's whitespace rules. A single ordinary space
         // already has the desired form, so copy only when a run changes.
-        val matcher = whitespace.toPattern().matcher(trimmed)
         var output: StringBuilder? = null
         var from = 0
-        while (matcher.find()) {
-            val start = matcher.start()
-            val end = matcher.end()
-            if (end == start + 1 && trimmed[start] == ' ') continue
-            if (output == null) output = StringBuilder(trimmed.length)
-            output.append(trimmed, from, start).append(' ')
+        forEachSpaceRun(trimmed) { start, end ->
+            if (end == start + 1 && trimmed[start] == ' ') return@forEachSpaceRun
+            val buffer = output ?: StringBuilder(trimmed.length).also { output = it }
+            buffer.append(trimmed, from, start).append(' ')
             from = end
         }
         val spaced = output?.append(trimmed, from, trimmed.length)?.toString() ?: trimmed

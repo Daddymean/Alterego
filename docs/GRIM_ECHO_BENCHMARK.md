@@ -135,3 +135,157 @@ tests compare results against the previous expression, including ASCII
 controls, Unicode separators, case folding and long nearly unchanged strings.
 No timing threshold gates CI. This does not estimate retained memory,
 battery use, model quality or real conversation latency.
+
+## ASCII whitespace runs on December 22, 2026
+
+With both #38 and #39 on main, a timing probe on `8647d9e` measured
+205 µs in `GrimResponsePolicy.normalized` during a 246 µs long filtered
+turn. Trimming and finding or collapsing whitespace took 168 µs of that.
+The same probe on the candidate measured 76 µs in normalization, including
+46 µs in spacing, out of 109 µs. These separate instrumented runs are
+useful for locating work. The table below uses uninstrumented production code.
+
+For trimmed ASCII text, walk runs of space and code points 9 through 13
+directly, including repeated spaces, tabs and line breaks. Keep the lazy
+builder from #39. If any non-ASCII character is present, the original regex
+handles the entire text so runs can cross script and separator boundaries.
+Both paths still lowercase the whole result with Locale.ROOT. The policy
+compares temporary keys only. It never rewrites the actual answer.
+
+### Reproduction and limits
+
+Use the two Gradle methods in the December 21 section. For the baseline,
+copy only the new `GrimFollowUpBenchmarkTest.kt` into a separate checkout
+of `8647d9e`. The whitespace fixture adds an 80-character setting, numbered
+checklists with indentation and blank lines, and a checklist ending in
+“café” to exercise the fallback after a long ASCII prefix. These are
+synthetic workloads. No chats, model calls or device statistics are inputs.
+
+Five fresh JVMs per revision using the standalone JDK 21 setup above.
+The run order was AB, BA, AB, BA, BA with A as main. Each JVM ran
+`benchmarkEchoWhitespace` before `benchmarkEchoChecks`. Each cell is the
+median of five medians, each from 51 measured scripted turns after 250
+warmups for whitespace or 100 for the earlier echo cases.
+
+| Case | Prose | Elapsed µs before → after | Thread CPU µs before → after | Thread bytes allocated before → after |
+|---|---:|---:|---:|---:|
+| Filtered | 240 | 26 → 19 | 27 → 19 | 42,536 → 40,664 |
+| Filtered | 1,200 | 90 → 55 | 91 → 55 | 77,176 → 75,304 |
+| Filtered | 2,400 | 182 → 98 | 184 → 99 | 105,672 → 103,800 |
+| Filtered | 4,600 | 332 → 175 | 334 → 177 | 143,008 → 141,136 |
+| Direct | 4,600 | 9 → 9 | 9 → 9 | 24,152 → 24,152 |
+| Checklist | 80 | 14 → 11 | 14 → 11 | 35,184 → 33,312 |
+| Checklist | 1,200 | 93 → 57 | 94 → 57 | 99,200 → 97,328 |
+| Checklist | 4,600 | 410 → 179 | 411 → 180 | 222,944 → 221,072 |
+| Mixed spaces and tabs | 4,600 | 744 → 577 | 577 → 509 | 224,488 → 222,616 |
+| Mixed scripts | 80 | 17 → 18 | 17 → 18 | 52,568 → 52,568 |
+| Mixed scripts | 1,200 | 116 → 129 | 116 → 130 | 149,072 → 149,072 |
+| Mixed scripts | 4,600 | 552 → 672 | 548 → 627 | 298,480 → 298,480 |
+| Late Unicode | 1,200 | 89 → 96 | 89 → 97 | 99,200 → 99,200 |
+| Late Unicode | 4,600 | 379 → 360 | 380 → 361 | 222,944 → 222,944 |
+
+The 4,600-character filtered elapsed medians ranged from 297–716 µs before
+and 162–180 µs after. Mixed scripts slowed down, with ranges of 432–813
+and 507–793 µs. The extra ASCII check can add work on the fallback path.
+Host load and compilation affected timings, particularly early cases.
+The bytes count allocation traffic only. Peak and retained memory, battery,
+Android runtime performance, model quality and real usage frequency remain
+unmeasured.
+
+## Mixed-script follow-ups on December 23, 2026
+
+At `90defd2`, one non-ASCII letter anywhere in a reply forced the entire
+string back through the whitespace regex. In a separate timing probe of
+the mixed-script case, `GrimResponsePolicy.normalized` took 420 of 472 µs,
+including 317 µs for trimming and whitespace processing.
+
+The revised guard accepts non-ASCII letters and digits in the direct
+scanner because they cannot be whitespace. It still routes the whole
+trimmed string to the original platform matcher for any other non-ASCII
+UTF-16 unit, including separators, combining marks and surrogate pairs.
+Whole-string lowercasing, punctuation, order and the answer itself stay
+unchanged. The December 22 section describes the earlier guard.
+
+### Reproduce the three-way comparison
+
+Run both methods shown in the December 21 section. Copy only the latest
+`GrimFollowUpBenchmarkTest.kt` to checkouts of `8647d9e` (main) and
+`90defd2` (previous PR head). Use the same JDK and machine throughout.
+The new labels case combines accents, Japanese characters, full-width digits
+and ASCII tabs and spaces. The separator case includes a nonbreaking space.
+Dense CJK uses an unbroken Japanese body. All responses are scripted.
+
+The standalone host setup above ran `benchmarkEchoChecks` followed by
+`benchmarkEchoWhitespace` in each fresh JVM, with 100 and 250 warmups
+respectively and 51 measurements per case. For A (main), B (previous)
+and C (revised), order was ABC, CAB, BCA, ACB, BAC. Each value below
+is the median of five JVM medians, shown as **main → previous → revised**.
+
+| Case | Prose | Elapsed µs | Thread CPU µs | Thread bytes allocated |
+|---|---:|---:|---:|---:|
+| Mixed scripts | 80 | 18 → 19 → 15 | 19 → 19 → 15 | 52,592 → 52,568 → 50,696 |
+| Mixed scripts | 240 | 35 → 37 → 27 | 35 → 37 → 27 | 72,592 → 72,568 → 70,696 |
+| Mixed scripts | 1,200 | 134 → 130 → 86 | 135 → 131 → 87 | 148,952 → 148,664 → 146,792 |
+| Mixed scripts | 4,600 | 478 → 553 → 328 | 480 → 554 → 329 | 298,064 → 298,064 → 296,192 |
+| Labels | 4,600 | 471 → 519 → 300 | 479 → 520 → 301 | 501,856 → 501,480 → 499,608 |
+| Separator | 4,600 | 498 → 511 → 528 | 490 → 512 → 529 | 504,840 → 504,464 → 504,464 |
+| Dense CJK | 4,600 | 475 → 471 → 487 | 464 → 472 → 488 | 297,904 → 297,528 → 295,656 |
+| Checklist | 4,600 | 355 → 200 → 237 | 356 → 200 → 238 | 222,328 → 220,376 → 220,376 |
+| Direct | 4,600 | 12 → 12 → 12 | 12 → 12 → 13 | 24,240 → 24,240 → 24,240 |
+
+The long mixed-script elapsed medians ranged from 447–570 µs on main,
+455–620 µs on the previous head and 301–356 µs on the revision. The long
+separator and dense CJK cases regressed slightly, with overlapping ranges.
+The ASCII checklist lost some of the prior gain. Checking character categories
+can add work when letters are dense or a later character forces the regex.
+Results depend on warmup, host load and text mix. These are host allocations,
+not peak or retained memory. No model, battery or device measurements were used.
+
+## Latin-1 separators on December 24, 2026
+
+On `43614ab`, a single nonbreaking space sent the entire reply through
+the whitespace regex. The new scanner builds a 256-entry Boolean table
+once by matching that same regex against the Latin-1 range. The table
+contains no reply data. The scanner handles runs as it reads the string.
+For characters outside Latin-1 other than letters and digits, it switches
+to the platform matcher for the remaining text. If a run is in progress, the matcher
+starts at the beginning of that run so it still produces one space.
+Whole-string trimming and lowercasing stay unchanged.
+
+### Isolating the cost
+
+A separate host probe timed `GrimResponsePolicy.normalized` across the
+4,600-character scripted separator repair. For the spacing portion, time
+from before trim until immediately before lowercasing. For normalization,
+include lowercasing. Accumulate per turn, then take the median of 151
+turns after 700 warmups. These measurements overlap. Do not add them.
+
+| Elapsed per turn | Previous PR (`43614ab`) | Single pass |
+|---|---:|---:|
+| Trim and spacing | 254–287 µs | 117–125 µs |
+| All normalization | 331–383 µs | 184–223 µs |
+| Entire scripted turn | 388–450 µs | 239–295 µs |
+
+These are ranges across four probe medians per version. Dense Japanese
+prose showed a tradeoff in the same probe. Its normalization took
+292–306 µs before and 335–372 µs after. The probe adds overhead and is
+excluded from the regular benchmark and the app.
+
+### Comparing whole turns
+
+Use the same two benchmark methods and host setup described above. Copy
+this revision's benchmark into checkouts of A (`8647d9e`) and B (`43614ab`).
+C is this revision. The separator, nel and wideSeparator fixtures put U+00A0,
+U+0085 and U+202F respectively between a tab and two spaces in mixed prose.
+The last case exercises the full matcher. Each turn verifies both the answer
+and the number of calls. The 4,600-character spacing fixtures now warm up
+1,000 times to reduce variation observed at 250. Other spacing fixtures
+use 250 warmups. Each JVM measures 51 turns per case.
+
+[PR #42](https://github.com/Daddymean/Alterego/pull/42) tracks the comparison
+**main → previous PR → revised PR** using the median of
+five fresh JVM medians in order ABC, CAB, BCA, ACB, BAC. The host used
+`-Xbatch -XX:CICompilerCount=2 -Xmx512m` with both methods in each JVM.
+Thread allocations exclude the retained table and its initialization.
+They do not measure peak or retained memory. These scripted host timings
+cannot establish on-device usage frequency, inference quality or battery cost.

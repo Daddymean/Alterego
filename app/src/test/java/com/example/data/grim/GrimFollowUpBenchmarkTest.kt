@@ -135,15 +135,27 @@ class GrimFollowUpBenchmarkTest {
         assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
         runBlocking {
             val sentence = "Check comparable sales before choosing a bid. "
-            for (length in listOf(4600, 1200, 240)) {
+            val checklist = (1..60).joinToString("\r\n\r\n") {
+                "Item $it: check condition.\n  - Record the price and date.\n  - Allow for fees and shipping."
+            }
+            for (length in listOf(4600, 1200, 240, 80)) {
                 val plain = sentence.repeat(110).take(length).trimEnd()
                 val inputs = mapOf(
                     "single" to plain,
                     "mixed" to plain.replace("sales before", "sales\t  before"),
                     "unicode" to plain.replace("sales", "ventes 東京"),
                     "lateBreak" to "$plain\nnext",
-                    "noSpaces" to "a".repeat(length)
+                    "noSpaces" to "a".repeat(length),
+                    "checklist" to checklist,
+                    "lateUnicode" to (checklist.take(length) + " café"),
+                    "labels" to plain.replace("sales before", "café\t  東京 １２３ before"),
+                    "separator" to plain.replace("sales before", "café\t\u00a0  東京 before"),
+                    "nel" to plain.replace("sales before", "café\t\u0085  東京 before"),
+                    "wideSeparator" to plain.replace("sales before", "café\t\u202f  東京 before"),
+                    "denseCjk" to "東京市場価格表".repeat(660)
                 )
+                // Long fixtures can still be compiling at the shorter warmup.
+                val warmup = if (length == 4600) 1000 else 250
                 for ((kind, text) in inputs) {
                     // Bound all forms to the same prose limit before adding labels.
                     val body = text.take(length + 5)
@@ -153,7 +165,7 @@ class GrimFollowUpBenchmarkTest {
                     val first = answer(6) + question
                     val repair = answer(7)
                     val performance = GrimPerformance()
-                    measure("prose=$length spacing=$kind", 250, repair) {
+                    measure("prose=$length spacing=$kind", warmup, repair) {
                         var calls = 0
                         val result = generateGrimReply(history, "Go deeper", performance = performance) {
                             calls++
