@@ -353,3 +353,11 @@ cp_pair_result_t cp_bond_pairing_complete(bool was_bonded_before, bool success, 
     }
     return CP_PAIR_RESULT_NEW_BOND;
 }
+
+bool cp_bond_records_present(bool peer_ok, int peer_count, bool our_ok, int our_count)
+{
+    if (!peer_ok || !our_ok) {
+        return true;
+    }
+    return peer_count > 0 || our_count > 0;
+}

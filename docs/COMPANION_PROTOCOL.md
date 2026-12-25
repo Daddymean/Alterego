@@ -306,3 +306,61 @@ The ESPRESSIF MIT License grants permission "for use on all ESPRESSIF SYSTEMS pr
 That field-of-use limit means it is not plain MIT. esp-sr also ships WakeNet/MultiNet as
 prebuilt static libraries and binary model weights. Nothing from ESP-Skainet or esp-sr is
 vendored or declared in this scaffold. **Keith decides** whether that license is acceptable.
+
+# Phone → watch messages (Companion Protocol slice after Phase 2)
+
+## 15. Phone → watch: `state`, `reply`, `supersede`
+
+`docs/COMPANION_PROTOCOL.md` previously left the phone → watch schema unspecified (sections 1,
+9 and 14 say it is a later phase). This section specifies it from the design reference
+(Issue #30, P1-B): phone → watch messages are `state{idle|thinking|ready}`,
+`reply{turn, text≤280, final}` and `supersede{turn}`. There is no separate "haptic" or
+"reply ack" message type on the wire: a haptic cue is a local watch reaction (the watch may
+vibrate when a `reply` with `final: true` is shown), and the watch → phone `ack` remains the
+only acknowledgement message.
+
+- **Characteristic:** `7b6a0003-4f2d-4c8a-9e31-8b2d5a4c1001`, WRITE with response, accepted only
+  on an encrypted and bonded link (`WRITE_ENC`). The firmware also drops anything received
+  while the link is not secured.
+- **Framing:** the same 4-byte header `[0xC1, frameId, chunkIndex, totalChunks]` and the same
+  reassembly rules as section 10 (one in-flight frame, 2,000 ms monotonic timeout, drop
+  out-of-order, mismatched, malformed or oversized packets). The phone writes chunks one at a
+  time, each with response, and sends the next chunk only after the previous write completes.
+  A failed write abandons the rest of that frame and queued frames.
+- **Envelope** (compact UTF-8 JSON, at most 512 bytes):
+
+```json
+{"v":1,"dev":"watch-01","ep":1,"seq":1,"ts":1766000000000,"ttl_ms":5000,"type":"reply","body":{"turn":7,"text":"Hello","final":true}}
+```
+
+| type | body (required) |
+| --- | --- |
+| `state` | `{"state":"idle"\|"thinking"\|"ready"}` |
+| `reply` | `{"turn":u32,"text":string of at most 280 Unicode code points,"final":bool}` |
+| `supersede` | `{"turn":u32}` |
+
+`dev` is the watch's pairing-scoped device id, so the watch drops messages addressed to a
+different id. `ep` and `seq` belong to the phone's outbound stream for this direction: `seq`
+starts at 1 and strictly increases within an `ep`; gaps are allowed. The watch decodes with
+the same strict JSON rules as section 10 (invalid UTF-8, unknown or duplicate keys, missing
+fields, wrong types, floats, trailing garbage are rejected).
+
+- **Receiver rules on the watch** (first failure decides; dropped messages never change state):
+  link secured; `dev` equals the watch id; `ep` not older than the newest accepted phone epoch;
+  within an epoch `seq` greater than the last accepted `seq` (equal is a duplicate); sender
+  timestamp not more than 2,000 ms in the future when the watch clock is set; age from receipt
+  of the first chunk, on the watch monotonic clock, not greater than `ttl_ms`.
+- **Display rules:** a `reply` is shown only if its `turn` is not older than the currently
+  shown reply turn and not already superseded. `supersede{turn}` clears the shown reply when
+  its turn is at most `turn`. The watch keeps nothing beyond the current screen; disconnect,
+  new pairing and bond clear reset reassembly, ordering state and the screen.
+- **Permissions:** no new Android permissions; writes use `BLUETOOTH_CONNECT`, already declared.
+
+- **Strict strings:** an escaped `\u0000` anywhere in a key or string value, and unpaired
+  `\uXXXX` surrogates, are rejected. A malformed packet (too short, bad magic, bad chunk
+  header) clears any partially reassembled frame. A NimBLE host reset clears reassembly,
+  ordering state and the screen, like a disconnect.
+- **Known limitation (review M1, needs Keith's decision):** because disconnect resets the
+  watch's ordering state and the phone's downlink epoch is not persisted, the bonded phone
+  could replay a captured phone-to-watch frame after a reconnect and the watch would accept it.
+  Only the bonded, encrypted peer can do this.

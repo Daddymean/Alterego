@@ -6,8 +6,8 @@
  * "BLE GATT client" in the task shorthand refers to the phone side of this link.
  *
  *   7b6a0002-...  Watch -> Phone event characteristic, NOTIFY, encrypted + bonded only
- *   7b6a0003-...  Phone -> Watch characteristic, reserved (WRITE, encrypted + bonded only);
- *                 writes are accepted and discarded until the phone->watch schema exists.
+ *   7b6a0003-...  Phone -> Watch characteristic (WRITE, encrypted + bonded only): framed
+ *                 state / reply / supersede messages, handled by companion_downlink.
  *
  * Security: LE Secure Connections bonding. Subscriptions and notifications are only
  * honoured on an encrypted, bonded link. No payload bytes are logged.
@@ -60,18 +60,16 @@ static SemaphoreHandle_t s_bond_lock; /* serialises bond checks with the explici
  * cannot hold the only connection slot (MAX_CONNECTIONS=1) indefinitely. */
 #define PAIRING_TIMEOUT_US (15LL * 1000 * 1000)
 
-static int stored_bond_count(void)
-{
-    int count = 0;
-    if (ble_store_util_count(BLE_STORE_OBJ_TYPE_PEER_SEC, &count) != 0) {
-        return 1; /* fail closed: treat an unreadable store as bonded */
-    }
-    return count;
-}
-
+/* True when a bond is stored, checking BOTH our keys and peer keys. If either count cannot
+ * be read, or either record type is present, the bond counts as stored, so a partially
+ * written or partially deleted bond still blocks new pairing (fail closed). */
 static bool bond_stored(void)
 {
-    return stored_bond_count() > 0;
+    int peer = 0;
+    int ours = 0;
+    bool peer_ok = ble_store_util_count(BLE_STORE_OBJ_TYPE_PEER_SEC, &peer) == 0;
+    bool our_ok = ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &ours) == 0;
+    return cp_bond_records_present(peer_ok, peer, our_ok, ours);
 }
 
 static bool link_is_bonded_encrypted(uint16_t conn_handle);
@@ -128,7 +126,18 @@ static int phone_chr_access(uint16_t conn_handle, uint16_t attr_handle,
     if (!link_is_bonded_encrypted(conn_handle)) {
         return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
     }
-    /* Reserved for phone -> watch messages (state/reply/supersede): schema not defined yet. */
+    /* Static, not on the 4 KiB NimBLE host task stack. Only the host task runs access
+     * callbacks, so no concurrent use. */
+    static uint8_t packet[CP_MAX_PACKET_BYTES];
+    uint16_t len = 0;
+    if (OS_MBUF_PKTLEN(ctxt->om) > sizeof(packet)) {
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
+    if (ble_hs_mbuf_to_flat(ctxt->om, packet, sizeof(packet), &len) != 0) {
+        return BLE_ATT_ERR_UNLIKELY;
+    }
+    companion_downlink_on_write(packet, len, link_is_bonded_encrypted(conn_handle));
+    memset(packet, 0, sizeof(packet));
     return 0;
 }
 
@@ -231,6 +240,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_DISCONNECT:
         pairing_timer_stop();
         drop_link_state();
+        companion_downlink_reset();
         advertise();
         return 0;
 
@@ -363,6 +373,8 @@ static void on_reset(int reason)
 {
     ESP_LOGW(TAG, "nimble reset: %d", reason);
     drop_link_state();
+    /* A host reset may not deliver a disconnect event; clear reassembly/ordering/screen. */
+    companion_downlink_reset();
 }
 
 static void host_task(void *param)

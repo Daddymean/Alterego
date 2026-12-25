@@ -10,6 +10,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
@@ -118,6 +119,12 @@ internal class AndroidCompanionBleTransport(
     private var receiverRegistered: Boolean = false
     private var scanTimeoutJob: Job? = null
     private var reconnectJob: Job? = null
+    private var phoneCharWritable: Boolean = false
+    private val downlinkWriter = CompanionDownlinkWriter(epoch = 1L)
+    private val downlinkQueue = CompanionDownlinkWriteQueue()
+    private var writeTimeoutJob: Job? = null
+    /** Generation of the in-flight write; a timeout only acts on the generation it was armed for. */
+    private val downlinkGuard = CompanionDownlinkLinkGuard<BluetoothGatt>()
 
     private val adapterStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -170,6 +177,11 @@ internal class AndroidCompanionBleTransport(
                 publishState()
                 requestMtuOrDiscover(gatt)
             } else {
+                if (downlinkGuard.isStale(gatt)) {
+                    closeGattSafely(gatt)
+                    return
+                }
+                resetDownlink()
                 closeGattSafely(gatt)
                 val delayMs = session.onDisconnectedOrFailed()
                 publishState()
@@ -196,6 +208,11 @@ internal class AndroidCompanionBleTransport(
             val characteristic = service?.getCharacteristic(COMPANION_EVENT_CHAR_UUID)
             val hasNotify = characteristic != null &&
                 (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
+            val phoneChar = service?.getCharacteristic(COMPANION_PHONE_CHAR_UUID)
+            synchronized(lock) {
+                phoneCharWritable = phoneChar != null &&
+                    (phoneChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
+            }
 
             if (!session.onServicesDiscovered(address, hasNotify) || characteristic == null) {
                 handleGattFailure(gatt)
@@ -251,6 +268,21 @@ internal class AndroidCompanionBleTransport(
                 bytes = raw.copyOf(),
             )
             _outcomes.tryEmit(outcome)
+        }
+        @Suppress("DEPRECATION")
+        override fun onCharacteristicWrite(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int,
+        ) {
+            if (characteristic.uuid != COMPANION_PHONE_CHAR_UUID) return
+            synchronized(lock) {
+                // Ignore callbacks from a closed GATT handle of an older connection.
+                if (!downlinkGuard.isCurrent(gatt)) return
+            }
+            cancelWriteTimeout()
+            val more = downlinkQueue.onWriteComplete(status == BluetoothGatt.GATT_SUCCESS)
+            if (more) writeNextDownlinkChunk()
         }
     }
 
@@ -444,6 +476,7 @@ internal class AndroidCompanionBleTransport(
         synchronized(lock) {
             activeGatt?.let { closeGattInternalLocked(it) }
             activeGatt = gatt
+            downlinkGuard.setActive(gatt)
         }
     }
 
@@ -505,7 +538,92 @@ internal class AndroidCompanionBleTransport(
         }
     }
 
+    /**
+     * Queues a phone-to-watch message (state / reply / supersede) for the connected watch.
+     * [watchDeviceId] is the watch's pairing-scoped device id (learned from its events).
+     * Returns false if not connected, the phone characteristic is missing, the message is invalid,
+     * the queue is full, or the first chunk of this message could not be started (the frame is
+     * then dropped). Returns true if the message was started or is queued behind a write in flight.
+     * Uses BLUETOOTH_CONNECT only (already declared); no new permissions.
+     */
+    fun sendToWatch(watchDeviceId: String, message: CompanionDownlinkMessage): Boolean {
+        val st = session.state()
+        if (st !is CompanionBleSession.State.Connected) return false
+        synchronized(lock) {
+            if (!phoneCharWritable || activeGatt == null) return false
+        }
+        val packets = downlinkWriter.build(watchDeviceId, message, System.currentTimeMillis(), st.mtu) ?: return false
+        if (!downlinkQueue.enqueue(packets)) return false
+        return companionDownlinkSendAccepted(writeNextDownlinkChunk())
+    }
+
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private fun writeNextDownlinkChunk(): CompanionWriteStart {
+        val packet = downlinkQueue.nextToWrite() ?: return CompanionWriteStart.BUSY_OR_IDLE
+        val gatt: BluetoothGatt?
+        synchronized(lock) { gatt = activeGatt }
+        val chr = gatt?.getService(COMPANION_SERVICE_UUID)?.getCharacteristic(COMPANION_PHONE_CHAR_UUID)
+        if (gatt == null || chr == null || !CompanionBlePermissions.hasConnectPermission(appContext)) {
+            downlinkQueue.onWriteComplete(false)
+            return CompanionWriteStart.FAILED
+        }
+        val started = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                gatt.writeCharacteristic(chr, packet, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) ==
+                    BluetoothStatusCodes.SUCCESS
+            } else {
+                chr.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                chr.value = packet
+                gatt.writeCharacteristic(chr)
+            }
+        } catch (_: SecurityException) {
+            false
+        }
+        if (!started) {
+            downlinkQueue.onWriteComplete(false)
+            return CompanionWriteStart.FAILED
+        }
+        armWriteTimeout()
+        return CompanionWriteStart.STARTED
+    }
+
+    /**
+     * If onCharacteristicWrite never arrives for an in-flight chunk, abort the downlink queue so
+     * later messages are not stuck behind it until a disconnect.
+     */
+    private fun armWriteTimeout() {
+        synchronized(lock) { writeTimeoutJob?.cancel() }
+        val gen = downlinkGuard.armTimeout()
+        val job = scope.launch {
+            delay(DOWNLINK_WRITE_TIMEOUT_MS)
+            if (downlinkGuard.timeoutIsCurrent(gen)) {
+                downlinkQueue.reset()
+            }
+        }
+        synchronized(lock) { writeTimeoutJob = job }
+    }
+
+    private fun cancelWriteTimeout() {
+        downlinkGuard.cancelTimeout()
+        synchronized(lock) {
+            writeTimeoutJob?.cancel()
+            writeTimeoutJob = null
+        }
+    }
+
+    private fun resetDownlink() {
+        cancelWriteTimeout()
+        downlinkQueue.reset()
+        synchronized(lock) { phoneCharWritable = false }
+    }
+
     private fun handleGattFailure(gatt: BluetoothGatt) {
+        if (downlinkGuard.isStale(gatt)) {
+            closeGattSafely(gatt)
+            return
+        }
+        resetDownlink()
         closeGattSafely(gatt)
         val delayMs = session.onDisconnectedOrFailed()
         publishState()
@@ -530,6 +648,7 @@ internal class AndroidCompanionBleTransport(
     }
 
     private fun teardownLinkAndJobs() {
+        resetDownlink()
         scanTimeoutJob?.cancel()
         scanTimeoutJob = null
         reconnectJob?.cancel()
@@ -538,6 +657,7 @@ internal class AndroidCompanionBleTransport(
             stopScanLocked()
             activeGatt?.let { closeGattInternalLocked(it) }
             activeGatt = null
+            downlinkGuard.setActive(null)
         }
     }
 
@@ -560,6 +680,7 @@ internal class AndroidCompanionBleTransport(
         synchronized(lock) {
             if (activeGatt === gatt) {
                 activeGatt = null
+                downlinkGuard.setActive(null)
             }
             closeGattInternalLocked(gatt)
         }
@@ -612,5 +733,8 @@ internal class AndroidCompanionBleTransport(
 
     companion object {
         internal const val DEFAULT_SCAN_WINDOW_MS: Long = 10_000L
+
+        /** Max time to wait for onCharacteristicWrite of one phone-to-watch chunk. */
+        internal const val DOWNLINK_WRITE_TIMEOUT_MS: Long = 5_000L
     }
 }

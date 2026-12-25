@@ -18,6 +18,24 @@ cc="${CC:-gcc}"
   -I "$here/../components/companion_protocol/include" \
   "$here/../components/companion_protocol/companion_protocol.c" \
   "$here/test_companion_protocol.c" -o "$build/test_companion_protocol"
+
+"$cc" -std=c11 -Wall -Wextra -Werror -Wconversion -pedantic -O1 -g \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I "$here/../components/companion_protocol/include" \
+  "$here/../components/companion_protocol/companion_protocol.c" \
+  "$here/../components/companion_protocol/companion_downlink.c" \
+  "$here/test_downlink.c" -o "$build/test_downlink"
+"$build/test_downlink"
+
+# firmware main.c compiled against stub ESP-IDF/FreeRTOS headers (mutex release on error paths)
+"$cc" -std=gnu11 -Wall -Wextra -Werror -O1 -g \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I "$here/stubs" -I "$here/../main" -I "$here/../components/companion_protocol/include" \
+  "$here/test_main_host.c" "$here/../main/main.c" \
+  "$here/../components/companion_protocol/companion_protocol.c" \
+  "$here/../components/companion_protocol/companion_downlink.c" \
+  -Wl,--wrap=cp_chunker_init -o "$build/test_main_host"
+"$build/test_main_host"
 "$build/test_companion_protocol"
 
 src="$root/app/src/main/java/com/example/data/companion"
@@ -42,3 +60,7 @@ fi
 "$build/test_companion_protocol" --dump > "$build/c_vectors.txt"
 stdlib="$(dirname "$(readlink -f "$kotlinc_bin")")/../lib/kotlin-stdlib.jar"
 java -cp "$build/kotlin:$stdlib" com.example.data.companion.ble.KotlinCrossCheckKt "$build/c_vectors.txt"
+
+rm -rf "$build/kotlin_down"
+"$kotlinc_bin" -nowarn -d "$build/kotlin_down" "$src/CompanionEvent.kt" "$src/ble/CompanionBleProtocol.kt" "$src/ble/CompanionDownlink.kt" "$here/kotlin/KotlinDownlinkCrossCheck.kt" > "$build/kotlinc_down.log" 2>&1 || { cat "$build/kotlinc_down.log"; exit 1; }
+java -cp "$build/kotlin_down:$stdlib" com.example.data.companion.ble.KotlinDownlinkCrossCheckKt "$build" "$build/test_downlink"

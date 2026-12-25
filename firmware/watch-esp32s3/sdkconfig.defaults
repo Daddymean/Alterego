@@ -22,3 +22,6 @@ CONFIG_BT_NIMBLE_SVC_GAP_DEVICE_NAME="Alterego Watch"
 
 # Wake word: null backend by default (see main/Kconfig.projbuild and README license check).
 CONFIG_COMPANION_WAKE_WORD_NONE=y
+
+# Extra headroom for the NimBLE host task: the phone->watch write path runs in it.
+CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=6144

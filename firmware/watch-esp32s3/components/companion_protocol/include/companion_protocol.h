@@ -172,6 +172,12 @@ typedef enum {
     CP_STORE_MAKE_ROOM = 2,    /* non-bond records only: drop the oldest non-bond record */
 } cp_store_decision_t;
 
+/**
+ * True when a bond is stored, from the OUR_SEC and PEER_SEC record counts. An unreadable
+ * count (*_ok == false) counts as stored (fail closed).
+ */
+bool cp_bond_records_present(bool peer_ok, int peer_count, bool our_ok, int our_count);
+
 /** True when a new pairing (from any peer) may proceed. */
 bool cp_bond_pairing_allowed(bool bond_stored);
 
