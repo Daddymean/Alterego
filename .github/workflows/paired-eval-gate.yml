@@ -1,0 +1,25 @@
+name: Paired evaluation gate tests
+
+on:
+  push:
+    branches: [main, 'refactor/**']
+    paths:
+      - 'tools/eval-gate/**'
+      - '.github/workflows/paired-eval-gate.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/eval-gate/**'
+      - '.github/workflows/paired-eval-gate.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test evaluation logic (synthetic inputs only)
+        run: python3 -m unittest discover -s tools/eval-gate -p 'test_*.py' -v
