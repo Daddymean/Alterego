@@ -51,11 +51,16 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.MainActivity
 import com.example.R
 import com.example.data.database.PersonaState
+import com.example.data.grim.GrimSomaticBridge
+import com.example.data.grim.GrimSpokenSourcingParser
+import com.example.data.grim.GrimVoiceNoteStructurer
+import com.example.data.grim.grimLocalCommand
 import com.example.data.repository.PersonaRepository
 import com.example.util.TtsManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -104,6 +109,7 @@ class PersonaOverlayService :
     private var overlayParams: WindowManager.LayoutParams? = null
     private var speechRecognizer: SpeechRecognizer? = null
     private var snapAnimator: ValueAnimator? = null
+    private var activeReplyJob: Job? = null
 
     private val activePersonaState = MutableStateFlow(PersonaState())
     private val totalXpState = MutableStateFlow(120)
@@ -118,6 +124,14 @@ class PersonaOverlayService :
     private var lastUserUtterance: String = ""
     private var consecutiveSilenceErrors: Int = 0
     private var wasTtsSpeaking: Boolean = false
+
+    private val listeningWatchdogRunnable = Runnable {
+        if (conversationState.value == OverlayConversationState.LISTENING) {
+            Log.w(TAG, "SpeechRecognizer watchdog fired; resetting to IDLE")
+            stopListening()
+            conversationState.value = OverlayConversationState.IDLE
+        }
+    }
 
     private val autoResumeListeningRunnable = Runnable {
         if (isContinuousSessionActive.value &&
@@ -683,7 +697,12 @@ class PersonaOverlayService :
             }
 
             OverlayConversationState.THINKING -> {
-                // Already thinking — wait for Gemini reply
+                activeReplyJob?.cancel()
+                activeReplyJob = null
+                isContinuousSessionActive.value = false
+                mainHandler.removeCallbacks(autoResumeListeningRunnable)
+                stopListening()
+                conversationState.value = OverlayConversationState.IDLE
             }
 
             OverlayConversationState.IDLE -> {
@@ -728,12 +747,14 @@ class PersonaOverlayService :
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {
+                    mainHandler.removeCallbacks(listeningWatchdogRunnable)
                     if (conversationState.value == OverlayConversationState.LISTENING) {
                         conversationState.value = OverlayConversationState.THINKING
                     }
                 }
 
                 override fun onError(error: Int) {
+                    mainHandler.removeCallbacks(listeningWatchdogRunnable)
                     Log.w(TAG, "Overlay SpeechRecognizer error code=$error")
                     if (conversationState.value == OverlayConversationState.LISTENING ||
                         conversationState.value == OverlayConversationState.THINKING
@@ -758,6 +779,7 @@ class PersonaOverlayService :
                 }
 
                 override fun onResults(results: Bundle?) {
+                    mainHandler.removeCallbacks(listeningWatchdogRunnable)
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val spoken = matches?.firstOrNull()?.trim().orEmpty()
                     if (spoken.isBlank()) {
@@ -782,7 +804,9 @@ class PersonaOverlayService :
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             }
             recognizer.startListening(recognizerIntent)
+            mainHandler.postDelayed(listeningWatchdogRunnable, LISTENING_WATCHDOG_MS)
         } catch (e: Exception) {
+            mainHandler.removeCallbacks(listeningWatchdogRunnable)
             Log.e(TAG, "Failed to start voice recognition", e)
             isContinuousSessionActive.value = false
             conversationState.value = OverlayConversationState.IDLE
@@ -808,6 +832,32 @@ class PersonaOverlayService :
             )
         }
 
+        // Offline deterministic field-sourcing fast-path (zero cloud / WAN calls).
+        val localCmd = GrimSpokenSourcingParser.toDeterministicCommand(spokenText)
+        if (localCmd != null) {
+            val localReply = grimLocalCommand(localCmd)
+            if (localReply != null) {
+                if (settings.moodReactionsEnabled) {
+                    GrimSomaticBridge.latest()?.cue?.let { cue ->
+                        activeMoodEmotion.value = OverlayMoodEmotion.fromSomaticCue(cue)
+                    }
+                }
+                conversationState.value = OverlayConversationState.SPEAKING
+                ttsManager.speak(localReply.take(260))
+                return
+            }
+        }
+
+        // Offline voice-note-to-structured-record HITL capture (zero automatic memory writes).
+        val voiceNoteText = VoiceJournalIntentParser.parseVoiceNoteCommand(spokenText)
+        if (voiceNoteText != null) {
+            val captured = GrimVoiceNoteStructurer.capture(voiceNoteText)
+            triggerJournalSavedPulse()
+            conversationState.value = OverlayConversationState.SPEAKING
+            ttsManager.speak(captured.summary.take(260))
+            return
+        }
+
         // Voice-to-Journal Capture from Anywhere
         if (settings.voiceJournalCaptureEnabled) {
             val journalIntent = VoiceJournalIntentParser.parse(spokenText)
@@ -829,7 +879,8 @@ class PersonaOverlayService :
                 }
 
                 conversationState.value = OverlayConversationState.THINKING
-                serviceScope.launch {
+                activeReplyJob?.cancel()
+                activeReplyJob = serviceScope.launch {
                     try {
                         val capture = personaRepository.captureVoiceJournalFromOverlay(
                             spokenContent = contentToSave,
@@ -856,7 +907,8 @@ class PersonaOverlayService :
 
         lastUserUtterance = spokenText
         conversationState.value = OverlayConversationState.THINKING
-        serviceScope.launch {
+        activeReplyJob?.cancel()
+        activeReplyJob = serviceScope.launch {
             try {
                 val reply = personaRepository.sendChatMessageAndReturnReply(spokenText)
                 if (reply.isNotBlank()) {
@@ -889,6 +941,7 @@ class PersonaOverlayService :
     }
 
     private fun stopListening() {
+        mainHandler.removeCallbacks(listeningWatchdogRunnable)
         try {
             speechRecognizer?.stopListening()
             speechRecognizer?.cancel()
@@ -901,6 +954,8 @@ class PersonaOverlayService :
     override fun onDestroy() {
         _isRunning.value = false
         isContinuousSessionActive.value = false
+        activeReplyJob?.cancel()
+        activeReplyJob = null
         snapAnimator?.cancel()
         mainHandler.removeCallbacksAndMessages(null)
         stopListening()
@@ -928,6 +983,7 @@ class PersonaOverlayService :
         private const val NOTIFICATION_ID = 4102
         private const val LONG_PRESS_DISMISS_MS = 750L
         private const val CONTINUOUS_TURN_PAUSE_MS = 550L
+        private const val LISTENING_WATCHDOG_MS = 15_000L
         private const val MAX_CONTINUOUS_SILENCE_RETRIES = 2
 
         const val ACTION_STOP_OVERLAY = "com.example.overlay.ACTION_STOP_OVERLAY"

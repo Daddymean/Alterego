@@ -42,6 +42,8 @@ internal fun grimLocalCommand(input: String): String? {
         "/bid" -> bidResult(args)
         "/melt", "/comp", "/convert", "/draft" -> GrimFieldSourcing.execute(command, args)
         "/soul" -> GrimSovereignSoul.session.executeCommand(args)
+        "/voice" -> GrimVoiceNoteStructurer.executeCommand(args)
+        "/mesh" -> GrimLanMeshRouter.session.executeCommand(args)
         else -> null
     }
 }

@@ -29,7 +29,7 @@ internal enum class GrimCommand(val command: String) {
         }
         STATS -> GrimPerformance.session.report() + "\n" + GrimTrafficWindow.session.report() + "\n" + GrimNetworkAuditLog.session.summaryLine()
         AUDIT -> GrimNetworkAuditLog.session.detailReport()
-        HELP -> "/remember topic = fact • /memory [off|on|hygiene] • /correct topic = fact • /forget topic • /review • /calc • /bid • /melt • /comp • /convert • /draft • /soul • /morning • /stats [reset] • /audit • /privacy • /count"
+        HELP -> "/remember topic = fact • /memory [off|on|hygiene] • /correct topic = fact • /forget topic • /review • /calc • /bid • /melt • /comp • /convert • /draft • /soul • /voice • /morning • /mesh • /stats [reset] • /audit • /privacy • /count"
         PRIVACY -> "Recent chat is used. /memory off pauses note retrieval. Attached topic names stay in chat until cleared. Memory, chat, network audit, and field comps are encrypted on this device with the Android Keystore and stay separate from each other and from the journal. A recovery archive is written only to a destination you choose. No cloud upload or cloud fallback. Up to $GRIM_HISTORY_LIMIT exchanges stay on this device."
         COUNT -> "$savedTurns of $GRIM_HISTORY_LIMIT exchanges saved on this device."
     }
@@ -50,8 +50,36 @@ internal interface GrimEngine : AutoCloseable {
     override fun close() {}
 }
 
-internal fun createGrimEngine(): GrimEngine =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) NanoGrimEngine() else UnavailableGrimEngine
+internal class GrimMeshRoutingEngine(
+    private val localEngine: GrimEngine,
+    private val meshRouter: GrimLanMeshRouter = GrimLanMeshRouter.session,
+    private val auditLog: GrimNetworkAuditLog = GrimNetworkAuditLog.session,
+) : GrimEngine {
+    override suspend fun status(): GrimModelStatus {
+        val local = localEngine.status()
+        return if (local == GrimModelStatus.READY || meshRouter.isEnabled()) GrimModelStatus.READY else local
+    }
+
+    override suspend fun download() = localEngine.download()
+
+    override suspend fun reply(history: List<GrimExchange>, message: String, memory: String): String {
+        if (meshRouter.isEnabled() && message != "/review") {
+            val meshReply = meshRouter.tryInfer(history, message, memory)
+            if (meshReply != null) {
+                auditLog.recordOfflineTurn()
+                return meshReply
+            }
+        }
+        return localEngine.reply(history, message, memory)
+    }
+
+    override fun close() = localEngine.close()
+}
+
+internal fun createGrimEngine(): GrimEngine {
+    val base = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) NanoGrimEngine() else UnavailableGrimEngine
+    return GrimMeshRoutingEngine(base)
+}
 
 private object UnavailableGrimEngine : GrimEngine {
     override suspend fun status() = GrimModelStatus.UNAVAILABLE

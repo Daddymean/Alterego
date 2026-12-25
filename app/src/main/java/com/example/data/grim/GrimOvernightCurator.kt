@@ -18,6 +18,7 @@ internal data class GrimMorningProposal(
     val topic: String,
     val suggestedCommand: String,
     val reason: String,
+    val origin: String = "hygiene",
 )
 
 internal data class GrimCuratorReport(
@@ -37,6 +38,28 @@ internal class GrimOvernightCurator(
 
     @Synchronized
     fun proposals(): List<GrimMorningProposal> = queue.toList()
+
+    @Synchronized
+    fun stageProposal(
+        topic: String,
+        suggestedCommand: String,
+        reason: String,
+        origin: String = "voice",
+    ): GrimMorningProposal {
+        val cleanTopic = topic.trim().lowercase(Locale.ROOT).take(32).ifEmpty { "note" }
+        val cleanCmd = suggestedCommand.trim().take(320)
+        val existing = queue.firstOrNull { it.topic == cleanTopic && it.suggestedCommand == cleanCmd }
+        if (existing != null) return existing
+        val created = GrimMorningProposal(
+            id = nextProposalId++,
+            topic = cleanTopic,
+            suggestedCommand = cleanCmd,
+            reason = reason.trim().take(160),
+            origin = origin,
+        )
+        queue += created
+        return created
+    }
 
     @Synchronized
     fun resetForTest() {
@@ -85,7 +108,7 @@ internal class GrimOvernightCurator(
     ): GrimCuratorReport {
         val (gatePassed, gateSummary) = runSyntheticRegressionGate(soul, auditLog)
         val ftsCount = soul.rebuildIndex()
-        queue.clear()
+        queue.removeAll { it.origin == "hygiene" }
         val hygieneReport = memoryCurator.report(notes)
         var staged = 0
         for (line in hygieneReport.lineSequence()) {
@@ -97,7 +120,7 @@ internal class GrimOvernightCurator(
                 else -> continue
             }
             val reason = line.substringAfter(": ").trim()
-            queue += GrimMorningProposal(nextProposalId++, topic, suggested, reason)
+            queue += GrimMorningProposal(nextProposalId++, topic, suggested, reason, origin = "hygiene")
             staged++
         }
         lastRunAtMs = clock()
@@ -107,7 +130,7 @@ internal class GrimOvernightCurator(
             if (queue.isEmpty()) {
                 append("No pending morning proposals.")
             } else {
-                appendLine("Staged $staged HITL proposal(s) (no notes modified automatically):")
+                appendLine("Staged $staged HITL proposal(s) (${queue.size} total pending; no notes modified automatically):")
                 for (p in queue) {
                     appendLine("#${p.id} ${p.topic}: ${p.reason} -> /morning approve ${p.id} or /morning dismiss ${p.id}")
                 }

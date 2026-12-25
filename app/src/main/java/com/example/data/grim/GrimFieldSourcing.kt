@@ -371,6 +371,17 @@ internal object GrimFieldSourcing {
     }
 
     @Synchronized
+    fun exportCatalogSnapshot(): GrimFieldCatalogState = catalogStore.load()
+
+    @Synchronized
+    fun restoreCatalogIfEmpty(state: GrimFieldCatalogState): Boolean {
+        val current = catalogStore.load()
+        if (current.comps.isNotEmpty() || current.drafts.isNotEmpty()) return false
+        catalogStore.save(state)
+        return true
+    }
+
+    @Synchronized
     fun resetForTest() {
         catalogStore = InMemoryGrimFieldCatalogStore()
         lotLines.clear()

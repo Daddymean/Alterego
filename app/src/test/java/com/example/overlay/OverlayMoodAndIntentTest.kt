@@ -57,4 +57,34 @@ class OverlayMoodAndIntentTest {
             OverlayMoodEmotion.fromSpokenText("We had an amazing breakthrough today!")
         )
     }
+
+    @Test
+    fun parseVoiceNoteAndMapSomaticCue() {
+        assertEquals(
+            "Sony Walkman sold for 650",
+            VoiceJournalIntentParser.parseVoiceNoteCommand("Hey Grim voice note: Sony Walkman sold for 650")
+        )
+        assertEquals(
+            "Inspect bezel before bidding",
+            VoiceJournalIntentParser.parseVoiceNoteCommand("field note - Inspect bezel before bidding")
+        )
+        assertEquals(null, VoiceJournalIntentParser.parseVoiceNoteCommand("How are you today?"))
+
+        assertEquals(
+            OverlayMoodEmotion.RADIANT,
+            OverlayMoodEmotion.fromSomaticCue(com.example.data.grim.GrimSomaticCue.BUY)
+        )
+        assertEquals(
+            OverlayMoodEmotion.CURIOUS,
+            OverlayMoodEmotion.fromSomaticCue(com.example.data.grim.GrimSomaticCue.NEGOTIATE)
+        )
+        assertEquals(
+            OverlayMoodEmotion.CURIOUS,
+            OverlayMoodEmotion.fromSomaticCue(com.example.data.grim.GrimSomaticCue.CAUTION)
+        )
+        assertEquals(
+            OverlayMoodEmotion.FIERY,
+            OverlayMoodEmotion.fromSomaticCue(com.example.data.grim.GrimSomaticCue.PASS)
+        )
+    }
 }

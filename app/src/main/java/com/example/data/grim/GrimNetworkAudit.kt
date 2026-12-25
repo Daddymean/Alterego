@@ -29,7 +29,7 @@ private const val MAX_AUDIT_SEALED_BYTES = 512 * 1024
 
 private val MAC_PATTERN = Regex("^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
 
-internal enum class GrimAuditScope { WAN, LOCAL_BLE }
+internal enum class GrimAuditScope { WAN, LOCAL_BLE, LOCAL_LAN, WAN_GUARD }
 
 internal enum class GrimAuditKind(val scope: GrimAuditScope) {
     MODEL_DOWNLOAD_START(GrimAuditScope.WAN),
@@ -40,6 +40,9 @@ internal enum class GrimAuditKind(val scope: GrimAuditScope) {
     BLE_DISCONNECTED(GrimAuditScope.LOCAL_BLE),
     BLE_DOWNLINK_SENT(GrimAuditScope.LOCAL_BLE),
     BLE_SECURITY_DROP(GrimAuditScope.LOCAL_BLE),
+    LAN_MESH_CALL(GrimAuditScope.LOCAL_LAN),
+    LAN_MESH_FALLBACK(GrimAuditScope.LOCAL_LAN),
+    WAN_BLOCKED(GrimAuditScope.WAN_GUARD),
 }
 
 internal data class GrimNetworkAuditEntry(
@@ -176,6 +179,8 @@ internal class GrimNetworkAuditLog(
     private var offlineTurnsWindow = 0L
     private var wanWindow = 0L
     private var localBleWindow = 0L
+    private var localLanWindow = 0L
+    private var wanBlockedWindow = 0L
 
     init {
         hydrateLocked()
@@ -226,6 +231,8 @@ internal class GrimNetworkAuditLog(
         when (kind.scope) {
             GrimAuditScope.WAN -> wanWindow++
             GrimAuditScope.LOCAL_BLE -> localBleWindow++
+            GrimAuditScope.LOCAL_LAN -> localLanWindow++
+            GrimAuditScope.WAN_GUARD -> wanBlockedWindow++
         }
         persistLocked()
     }
@@ -241,14 +248,22 @@ internal class GrimNetworkAuditLog(
         offlineTurnsWindow = 0L
         wanWindow = 0L
         localBleWindow = 0L
+        localLanWindow = 0L
+        wanBlockedWindow = 0L
     }
 
     @Synchronized
     fun entries(): List<GrimNetworkAuditEntry> = ring.toList()
 
     @Synchronized
-    fun summaryLine(): String =
-        "Network audit: $wanWindow WAN events across $offlineTurnsWindow offline turns ($localBleWindow local BLE events; ${ring.size} durable entries)."
+    fun summaryLine(): String {
+        val extra = if (localLanWindow > 0L || wanBlockedWindow > 0L) {
+            ", $localLanWindow local LAN events, $wanBlockedWindow WAN blocked"
+        } else {
+            ""
+        }
+        return "Network audit: $wanWindow WAN events across $offlineTurnsWindow offline turns ($localBleWindow local BLE events$extra; ${ring.size} durable entries)."
+    }
 
     @Synchronized
     fun detailReport(limit: Int = 12): String {

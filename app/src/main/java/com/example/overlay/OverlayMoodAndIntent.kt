@@ -103,6 +103,13 @@ enum class OverlayMoodEmotion(
             }
         }
 
+        internal fun fromSomaticCue(cue: com.example.data.grim.GrimSomaticCue): OverlayMoodEmotion = when (cue) {
+            com.example.data.grim.GrimSomaticCue.BUY -> RADIANT
+            com.example.data.grim.GrimSomaticCue.NEGOTIATE,
+            com.example.data.grim.GrimSomaticCue.CAUTION -> CURIOUS
+            com.example.data.grim.GrimSomaticCue.PASS -> FIERY
+        }
+
         private fun String.containsAny(vararg needles: String): Boolean {
             return needles.any { this.contains(it) }
         }
@@ -138,6 +145,11 @@ object VoiceJournalIntentParser {
         Regex(".*\\blog\\s+that\\s+to\\s+(?:my\\s+)?journal\\b.*", RegexOption.IGNORE_CASE)
     )
 
+    private val voiceNotePattern = Regex(
+        "^(?:hey\\s+)?(?:please\\s+)?(?:grim\\s+)?(?:voice|field|sourcing)\\s+note[:,\\s-]+(.+)$",
+        RegexOption.IGNORE_CASE
+    )
+
     private val stopConversationPatterns = listOf(
         Regex("^(?:stop\\s+listening|goodbye|bye\\s+for\\s+now|that'?s\\s+all|pause\\s+listening|end\\s+conversation|see\\s+you\\s+later)[.!?\\s]*$", RegexOption.IGNORE_CASE)
     )
@@ -145,6 +157,12 @@ object VoiceJournalIntentParser {
     fun isStopConversationCommand(spokenText: String): Boolean {
         val trimmed = spokenText.trim()
         return stopConversationPatterns.any { it.matches(trimmed) }
+    }
+
+    fun parseVoiceNoteCommand(spokenText: String): String? {
+        val trimmed = spokenText.trim()
+        val match = voiceNotePattern.matchEntire(trimmed) ?: return null
+        return match.groupValues.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     fun parse(spokenText: String): VoiceJournalIntent {

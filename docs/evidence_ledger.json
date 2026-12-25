@@ -40,7 +40,7 @@
       "symbol": "verifyGrimSoulChain",
       "kind": "fun",
       "claim": "Verifies SHA-256 hash chain over every immutable Sovereign Soul record.",
-      "sha256": "abb0054f1bcc0ecc00ab794a485d02a78b6ded01e44827ea40b7a762a19f4b72"
+      "sha256": "06094f65c596a91e2a3a15fba148739b0cf124a27fbfab572eceb97479f6dc67"
     },
     {
       "id": "shamir-combine",
@@ -105,6 +105,22 @@
       "kind": "c_fn",
       "claim": "Zero-allocation 20-row RGB565-BE band renderer drives CO5300 QSPI DMA identically to the RGB888 host simulator.",
       "sha256": "76b05f5e6e900ee93460cac4cdf6605135f20efa6794508bed80576a96cd8b05"
+    },
+    {
+      "id": "soul-delta-import",
+      "file": "app/src/main/java/com/example/data/grim/GrimSovereignSync.kt",
+      "symbol": "importSoulDelta",
+      "kind": "fun",
+      "claim": "Decrypts GRIMSYNC1 delta packets with header AAD and delegates hash-chain continuity checks before appending.",
+      "sha256": "3c7ad2ed5059ba4f25c0281a2f85243c7d144d6fbd8ae82385d72239a13a1e97"
+    },
+    {
+      "id": "lan-mesh-cidr-guard",
+      "file": "app/src/main/java/com/example/data/grim/GrimLanMeshRouter.kt",
+      "symbol": "isStrictlyPrivateOrTailscaleEndpoint",
+      "kind": "fun",
+      "claim": "Permits only numeric loopback, RFC1918, Tailscale CGNAT (100.64.0.0/10), and private IPv6 literals without DNS lookup.",
+      "sha256": "1ff038c2b30429bdb71142a6d7ba469e258d8655507b43f89c89f6234ca7b158"
     }
   ]
 }

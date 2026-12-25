@@ -73,3 +73,26 @@ This branch integrates the permissive, low-bloat roadmap pillars into one cohesi
     - `companion_runtime.h/.c`: FIPS 180-4 SHA-256, constant-time verified `/comp export` cache (`<= 4096 B`, up to 24 items, exact integer cents, persisted in NVS `comps`), `0xC2` streaming sync (`256 × 16 B` at `MTU = 23`), automatic `TAP -> final reply/somatic -> ACK(tap_seq)`, 8 s AMOLED sleep, non-blocking `65/55 ms` haptic scheduler, local countdown timer, `comp.next` zero-radio reflex, and `QMI8658C` wrist-raise filter.
     - `CompanionCompSyncCodec` (`CompanionDownlink.kt`) and `AndroidCompanionBleTransport.sendCompSnapshotToWatch(...)` stream bounded `/comp export` snapshots over encrypted `7b6a0003` writes with `LOCAL_BLE` audit logging.
     - Fixed unsynced watch RTC (`now_wall_ms == 0`) false `CP_DL_ERR_FUTURE_SKEW` rejection in `companion_downlink.c`, enabled 6-digit LE SC Numeric Comparison pairing by default, and added a 26-header `idf_stubs/` GCC compile gate for all 4 `main/*.c` files.
+
+## Wave 4 Additions (Sovereign Sync, Voice HITL, Private Mesh & Stage-0 Verification)
+
+13. **Sliding-Window Sovereign Soul Anchor, `GRIMSYNC1` E2EE Delta Sync & Full-Stack Shamir Recovery (`GrimSovereignSoul.kt`, `GrimSovereignSync.kt`)**
+    - Fixed the latent sliding-window hash-chain break past `2,000` records by tracking `anchorPrevSha256` across evictions and persisting a backward-compatible v2 `{ "v": 2, "anchor": ..., "records": [...] }` snapshot inside `GRIMSOUL` (still loading legacy root `JSONArray` files).
+    - `GRIMSYNC1`: PBKDF2-HMAC-SHA256 (`210,000` default iterations) + AES-256-GCM (header bound as AAD) exports/imports `seq > sinceSeq` deltas with continuous SHA-256 linkage, idempotent prefix overlap, and fail-closed fork/tamper rejection; exposed via `/soul syncstatus`.
+    - `GrimFullStackRecovery`: packs `GrimActiveVault`, `GrimSovereignSoul` (`anchor` + records), and `GrimFieldSourcing` (`comps` + `drafts`) into one `GRIMARC1` archive protected by `k-of-n` CRC32-verified Shamir `GRIM1-...` share codes, restoring atomically onto clean targets.
+
+14. **Voice-Note-to-Structured-Record HITL Pipeline & Floating Overlay Offline Sourcing Bridge (`GrimVoiceCapture.kt`, `OverlayMoodAndIntent.kt`, `PersonaOverlayService.kt`)**
+    - `GrimSpokenSourcingParser`: deterministic zero-cloud parser translating natural spoken melt, comp, unit-conversion, and active-bid queries into `/melt`, `/comp`, `/convert`, and `/bid current`.
+    - `GrimVoiceNoteStructurer` (`/voice`): clean-room `matthiasn/lotti` HITL pattern archiving verbatim transcripts in `GrimSovereignSoul` while staging comp, preference, and task proposals into `GrimOvernightCurator` (`origin = "voice"`, preserved across overnight hygiene runs) with zero automatic memory/catalog writes.
+    - Hardened `PersonaOverlayService.kt` with `THINKING` tap barge-in cancellation (`activeReplyJob`), a 15 s `SpeechRecognizer` watchdog, local sourcing/voice-note fast-paths ahead of cloud Gemini, and `OverlayMoodEmotion.fromSomaticCue`.
+
+15. **Opt-In Private LAN / Tailscale Sovereign Mesh Router (`GrimLanMeshRouter.kt`, `GrimNetworkAudit.kt`)**
+    - Clean-room `NVIDIA/Personal-AI-Router` (Apache-2.0) pattern on pure `java.net` (zero Maven/Ktor deps), defaulting strictly to `OFF` (`/mesh [status|off|endpoint <ip-url> [model=<tag>]]`).
+    - `isStrictlyPrivateOrTailscaleEndpoint`: accepts only numeric loopback (`127/8`, `::1`), RFC1918 (`10/8`, `172.16/12`, `192.168/16`), Tailscale CGNAT (`100.64/10`), and IPv6 ULA/link-local (`fc00::/7`, `fe80::/10`) literals — rejecting DNS hostnames (anti-DNS-rebinding), public IPv4-mapped IPv6 (`::ffff:8.8.8.8`), `100.128.0.1`, credentials, query/fragments, and HTTP redirects (`instanceFollowRedirects = false`).
+    - Audits `LOCAL_LAN` (`LAN_MESH_CALL`, `LAN_MESH_FALLBACK`) and `WAN_GUARD` (`WAN_BLOCKED`) while keeping `0 WAN events` intact; falls back cleanly to on-device `NanoGrimEngine` on any failure.
+
+16. **Deterministic Stage-0 Pre-Filter & Browser Watch Flasher (`tools/stage0-review/`, `tools/watch-flasher/`)**
+    - `stage0_prefilter.py` (`alibaba/open-code-review` pattern): enforces exact `<uses-permission>` allowlist + `allowBackup="false"`, zero `esp-sr`/Lua dependencies on ESP32-S3, zero copyleft SPDX markers, zero WAN URL literals in `data/grim` or firmware, and `0 STALE` symbol anchors in `docs/evidence_ledger.json`.
+    - `package_web_flasher.py` (`Daddymean/keithpod-flasher` pattern): merges `bootloader.bin` (`0x0`), `partition-table.bin` (`0x8000`), and `companion_watch.bin` (`0x10000`) with `0xFF` padding into `waveshare_amoled206-factory.bin` + `manifest.json` + `SHA256SUMS`.
+    - `tools/watch-flasher/index.html`: zero-CDN offline Web Serial flasher & interactive 410×502 CO5300 Somatic HUD + `0xC1`/`0xC2` packet simulator.
+
