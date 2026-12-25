@@ -27,6 +27,9 @@ internal class GrimMemory(private val prefs: SharedPreferences) {
     private val validKey = Regex("""[\p{L}\p{N}_-]{1,32}""")
     private val words = Regex("""[\p{L}\p{N}_-]+""")
 
+    // Match SharedPreferences.getBoolean: absent defaults to false, malformed values fail closed.
+    private fun recallPaused(snapshot: Map<String, *>): Boolean = snapshot[paused] as Boolean? ?: false
+
     suspend fun execute(input: String): GrimMemoryResult = withContext(Dispatchers.IO) {
         val command = input.trim().substringBefore(' ').lowercase(Locale.ROOT)
         val args = input.trim().substringAfter(' ', "").trim()
@@ -61,8 +64,9 @@ internal class GrimMemory(private val prefs: SharedPreferences) {
                     "Recall enabled. Matching topics may be included in replies."
                 }
                 "" -> {
-                    val status = if (prefs.getBoolean(paused, false)) "Recall paused" else "Recall enabled"
-                    val notes = prefs.all.filterKeys { it != paused }.toSortedMap()
+                    val snapshot = prefs.all
+                    val status = if (recallPaused(snapshot)) "Recall paused" else "Recall enabled"
+                    val notes = snapshot.filterKeys { it != paused }.toSortedMap()
                     val listing = notes.entries.joinToString("\n") { (k, v) -> "$k = $v" }
                         .ifBlank { "No saved memories. Use /remember topic = fact." }
                     "$status • /memory off or /memory on\n$listing"
@@ -75,9 +79,10 @@ internal class GrimMemory(private val prefs: SharedPreferences) {
     }
 
     suspend fun recall(message: String): GrimRecall = withContext(Dispatchers.IO) {
-        if (prefs.getBoolean(paused, false)) return@withContext GrimRecall()
+        // The encrypted preferences decrypt the active document on each read. Use one
+        // fresh snapshot for both the pause flag and notes, without caching across turns.
         val saved = prefs.all
-        if (saved.isEmpty()) return@withContext GrimRecall()
+        if (recallPaused(saved) || saved.isEmpty()) return@withContext GrimRecall()
         val selected = JSONObject()
         val topics = mutableListOf<String>()
         fun add(key: String) {
