@@ -96,6 +96,24 @@ class GrimEchoPolicyTest {
         }
     }
 
+    @Test fun generalPunctuationAndFallbackAgreeWithThePlatformRegex() {
+        val whitespace = Regex("""\s+""")
+        fun original(s: String) = s.trim().replace(whitespace, " ").lowercase(Locale.ROOT)
+        for (c in '\u1fff'..'\u2070') {
+            for (tail in listOf(" ", "\u202f\t", "\u3000", "📦")) {
+                val raw = "A\t  B\t$c$tail  C"
+                val key = original(raw)
+                val policy = GrimResponsePolicy(listOf(raw))
+                assertTrue(policy.echoes(key))
+                assertTrue(GrimResponsePolicy(listOf(key)).echoes(raw))
+                assertEquals(key == "a b c", policy.echoes("a b c"))
+                assertFalse(policy.echoes("a bc"))
+            }
+        }
+        assertFalse(GrimResponsePolicy(listOf("Do — not sell")).echoes("Do not sell"))
+        assertFalse(GrimResponsePolicy(listOf("A\u200bB")).echoes("A B"))
+    }
+
     @Test fun mixedScriptLabelsCollapseAsciiRunsWithoutChangingMeaning() {
         val policy = GrimResponsePolicy(listOf("CAFÉ\t  東京  １２３\r\nΟΣ"))
         assertTrue(policy.echoes("café 東京 １２３ ος"))

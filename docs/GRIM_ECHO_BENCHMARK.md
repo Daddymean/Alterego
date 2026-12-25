@@ -289,3 +289,41 @@ five fresh JVM medians in order ABC, CAB, BCA, ACB, BAC. The host used
 Thread allocations exclude the retained table and its initialization.
 They do not measure peak or retained memory. These scripted host timings
 cannot establish on-device usage frequency, inference quality or battery cost.
+
+## General Punctuation on December 25, 2026
+
+At `cc786dc` a narrow no-break space (U+202F) sent the remaining text
+through the platform matcher. In the 4,600-character scripted repair,
+`GrimResponsePolicy.normalized` took 309–349 µs of 361–407 µs per turn.
+The trim and spacing portion took 240–267 µs. With the General Punctuation
+block (U+2000–U+206F) classified once by the same platform regex, those
+ranges were 162–167 µs for normalization, 207–221 µs for the turn and
+94–95 µs for spacing. These are four probe medians per revision using the
+December 24 timing method. The intervals overlap within each turn.
+
+The extra 112 Boolean entries retain no message text. Unknown punctuation
+outside the two tables still goes through the matcher with any pending
+run. Regressions check both edges, separators, zero-width characters,
+emoji and adjacent runs. The answer itself is never normalized for display.
+
+### Reproduce the paired host comparison
+
+Use the December 24 host setup, copying this revision's benchmark source
+into a checkout of `cc786dcb7359951f89581dbfcb4fd856752f24f5` for A.
+Run `benchmarkEchoChecks` and then `benchmarkEchoWhitespace` per fresh
+JVM. Alternate A and this revision (B) in order AB, BA, AB, BA, AB.
+Each sample is a median over 51 calls after warmup. The Gradle command at
+the top of this file also exercises these fixtures under Robolectric.
+
+For the paired tool in `tools/eval-gate`, compare elapsed microseconds
+(lower is better) at the 4,600 setting. Use direct and wideSeparator as
+critical cases. Also include single, checklist, labels, denseCjk, quotation,
+ledger, sections and dimensions. These cover ordinary prose, Japanese text,
+curly quotes, em dashes, Unicode line and paragraph breaks and thin spaces.
+The lateFallback diagnostic combines U+202F with U+3000. Keep the other
+lengths and variants out of the statistical test. Related workloads share
+a runtime and code paths, so the sign-flip result is exploratory.
+
+Report thread CPU and allocated bytes separately. Initialization, peak
+heap, retained memory, model quality, frequency on devices and battery
+consumption are outside this benchmark.

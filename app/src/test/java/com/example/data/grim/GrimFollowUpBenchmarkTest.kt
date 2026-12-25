@@ -152,6 +152,11 @@ class GrimFollowUpBenchmarkTest {
                     "separator" to plain.replace("sales before", "café\t\u00a0  東京 before"),
                     "nel" to plain.replace("sales before", "café\t\u0085  東京 before"),
                     "wideSeparator" to plain.replace("sales before", "café\t\u202f  東京 before"),
+                    "quotation" to "The mark reads “sterling” but the clasp isn’t original. ".repeat(100),
+                    "ledger" to (1..200).joinToString("\n") { "Lot $it — fees 12%, shipping 14.50." },
+                    "sections" to "Condition\u2028  Minor wear.\u2029\tEstimate\u2028  Compare recent sales.".repeat(100),
+                    "dimensions" to "Width 30\u2009cm. Height 45\u2009cm. Allow for packing.".repeat(110),
+                    "lateFallback" to (plain.take(length - 10) + "\t\u202f\u3000end"),
                     "denseCjk" to "東京市場価格表".repeat(660)
                 )
                 // Long fixtures can still be compiling at the shorter warmup.
