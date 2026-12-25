@@ -33,6 +33,17 @@ cc="${CC:-gcc}"
   "$here/test_watch_runtime.c" -o "$build/test_watch_runtime"
 "$build/test_watch_runtime"
 
+"$cc" -std=c11 -Wall -Wextra -Werror -Wconversion -pedantic -O1 -g \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I "$here/../components/companion_protocol/include" \
+  -I "$here/../components/somatic_hud/include" \
+  "$here/../components/companion_protocol/companion_protocol.c" \
+  "$here/../components/companion_protocol/companion_downlink.c" \
+  "$here/../components/companion_protocol/companion_runtime.c" \
+  "$here/../components/somatic_hud/somatic_hud.c" \
+  "$here/test_cross_project_soak.c" -o "$build/test_cross_project_soak"
+"$build/test_cross_project_soak"
+
 # Compile-check every ESP-IDF firmware source file against minimal v5.5 stub headers.
 fw_checks=0
 for src_c in "$here/../main/main.c" "$here/../main/ble_gatt_server.c" "$here/../main/wake_word_engine.c" "$here/../main/board_waveshare_206.c"; do

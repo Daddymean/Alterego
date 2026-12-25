@@ -52,23 +52,104 @@ import com.example.data.grim.GrimEngine
 import com.example.data.grim.GrimExchange
 import com.example.data.grim.GrimModelStatus
 import com.example.data.grim.createGrimEngine
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
+import com.example.data.grim.AndroidOfflineVoiceDictationBridge
 import com.example.data.grim.GrimActiveStores
-import com.example.data.grim.openGrimActiveStores
+import com.example.data.grim.GrimArchiveSummary
+import com.example.data.grim.GrimFullStackBundle
+import com.example.data.grim.GrimSomaticBridge
+import com.example.data.grim.GrimSomaticCue
+import com.example.data.grim.GrimSoulDeltaSummary
+import com.example.data.grim.GrimSourcingSignal
+import com.example.data.grim.GrimSovereignSoul
+import com.example.data.grim.GrimVoiceDictationBridge
+import com.example.data.grim.UriGrimDestination
 import com.example.data.grim.grimLocalCommand
+import com.example.data.grim.openGrimActiveStores
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.Surface
 import androidx.compose.ui.graphics.Color
-import com.example.data.grim.GrimSomaticBridge
-import com.example.data.grim.GrimSomaticCue
-import com.example.data.grim.GrimSourcingSignal
-import com.example.data.grim.GrimSovereignSoul
+import java.util.Arrays
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+
+internal interface GrimRecoveryUiBridge {
+    suspend fun exportShamirBundle(): GrimFullStackBundle
+    suspend fun restoreShamirBundle(shares: List<String>): GrimArchiveSummary
+    suspend fun exportDelta(sinceSeq: Long, passphrase: CharArray): GrimSoulDeltaSummary
+    suspend fun importDelta(passphrase: CharArray): Int
+}
+
+@RequiresApi(Build.VERSION_CODES.O)
+private fun createAndroidRecoveryUiBridge(
+    context: Context,
+    stores: GrimActiveStores,
+    launchSave: (String, CompletableDeferred<Uri?>) -> Unit,
+    launchOpen: (CompletableDeferred<Uri?>) -> Unit,
+): GrimRecoveryUiBridge = object : GrimRecoveryUiBridge {
+    private suspend fun pickSaveUri(suggestedName: String): Uri {
+        val deferred = CompletableDeferred<Uri?>()
+        launchSave(suggestedName, deferred)
+        return deferred.await() ?: throw CancellationException("Backup destination cancelled.")
+    }
+
+    private suspend fun pickOpenUri(): Uri {
+        val deferred = CompletableDeferred<Uri?>()
+        launchOpen(deferred)
+        return deferred.await() ?: throw CancellationException("Restore file selection cancelled.")
+    }
+
+    override suspend fun exportShamirBundle(): GrimFullStackBundle {
+        val uri = pickSaveUri("grim_fullstack_backup.grimarc")
+        val dest = UriGrimDestination(context.contentResolver, uri)
+        return withContext(Dispatchers.IO) {
+            stores.exportFullStackShamirTo(dest)
+        }
+    }
+
+    override suspend fun restoreShamirBundle(shares: List<String>): GrimArchiveSummary {
+        val uri = pickOpenUri()
+        val dest = UriGrimDestination(context.contentResolver, uri)
+        return withContext(Dispatchers.IO) {
+            stores.restoreFullStackShamirFrom(dest, shares)
+        }
+    }
+
+    override suspend fun exportDelta(sinceSeq: Long, passphrase: CharArray): GrimSoulDeltaSummary {
+        return try {
+            val uri = pickSaveUri("grim_soul_delta.grimsync")
+            val dest = UriGrimDestination(context.contentResolver, uri)
+            withContext(Dispatchers.IO) {
+                stores.exportSoulDeltaTo(dest, sinceSeq, passphrase)
+            }
+        } finally {
+            Arrays.fill(passphrase, '\u0000')
+        }
+    }
+
+    override suspend fun importDelta(passphrase: CharArray): Int {
+        return try {
+            val uri = pickOpenUri()
+            val dest = UriGrimDestination(context.contentResolver, uri)
+            withContext(Dispatchers.IO) {
+                stores.importSoulDeltaFrom(dest, passphrase)
+            }
+        } finally {
+            Arrays.fill(passphrase, '\u0000')
+        }
+    }
+}
 
 @Composable
 internal fun OfflineGrimScreen(onExit: () -> Unit) {
@@ -95,6 +176,42 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
     val memory = stores.memory
     val engine = remember { createGrimEngine() }
     val bridgeScope = rememberCoroutineScope()
+    var pendingSaveUri by remember { mutableStateOf<CompletableDeferred<Uri?>?>(null) }
+    var pendingOpenUri by remember { mutableStateOf<CompletableDeferred<Uri?>?>(null) }
+    val createDocLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        pendingSaveUri?.complete(uri)
+        pendingSaveUri = null
+    }
+    val openDocLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        pendingOpenUri?.complete(uri)
+        pendingOpenUri = null
+    }
+    val voiceBridge = remember(context) { AndroidOfflineVoiceDictationBridge(context) }
+    DisposableEffect(voiceBridge) {
+        onDispose { voiceBridge.stopListening() }
+    }
+    val recoveryBridge: GrimRecoveryUiBridge? = remember(context, stores, createDocLauncher, openDocLauncher) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            createAndroidRecoveryUiBridge(
+                context = context,
+                stores = stores,
+                launchSave = { suggestedName, deferred ->
+                    pendingSaveUri = deferred
+                    createDocLauncher.launch(suggestedName)
+                },
+                launchOpen = { deferred ->
+                    pendingOpenUri = deferred
+                    openDocLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                },
+            )
+        } else {
+            null
+        }
+    }
     DisposableEffect(context) {
         val coordinator = com.example.data.companion.GrimWatchBridgeCoordinator.session
         coordinator.attachAndroidLinkFactory { gate, allowlist, onDecision ->
@@ -108,7 +225,7 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
         }
         onDispose { coordinator.detachAndroidLinkFactory() }
     }
-    val dependencies = remember(history, memory, engine) {
+    val dependencies = remember(history, memory, engine, recoveryBridge, voiceBridge) {
         GrimScreenDependencies(
             engine = engine,
             loadHistory = history::load,
@@ -116,6 +233,8 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
             recall = memory::recall,
             runMemoryCommand = memory::execute,
             companionBridge = com.example.data.companion.GrimWatchBridgeCoordinator.session,
+            recoveryBridge = recoveryBridge,
+            voiceBridge = voiceBridge,
         )
     }
     OfflineGrimScreen(dependencies, onExit)
@@ -137,6 +256,8 @@ internal data class GrimScreenDependencies(
     val recall: suspend (String) -> GrimRecall,
     val runMemoryCommand: suspend (String) -> GrimMemoryResult,
     val companionBridge: GrimCompanionUiBridge? = null,
+    val recoveryBridge: GrimRecoveryUiBridge? = null,
+    val voiceBridge: GrimVoiceDictationBridge? = null,
 )
 
 @Composable
@@ -160,6 +281,12 @@ internal fun OfflineGrimScreen(dependencies: GrimScreenDependencies, onExit: () 
     var busy by remember { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
     var clearDialog by rememberSaveable { mutableStateOf(false) }
+    var vaultDialog by rememberSaveable { mutableStateOf(false) }
+    var sharesInput by rememberSaveable { mutableStateOf("") }
+    var syncSecretInput by rememberSaveable { mutableStateOf("") }
+    var syncSinceInput by rememberSaveable { mutableStateOf("0") }
+    var displayedShamirShares by remember { mutableStateOf<List<String>?>(null) }
+    var listeningVoice by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var modelStatus by remember { mutableStateOf(GrimModelStatus.CHECKING) }
 
@@ -265,6 +392,184 @@ internal fun OfflineGrimScreen(dependencies: GrimScreenDependencies, onExit: () 
         )
     }
 
+    if (vaultDialog && dependencies.recoveryBridge != null) {
+        val bridge = dependencies.recoveryBridge
+        AlertDialog(
+            onDismissRequest = { if (!busy) vaultDialog = false },
+            modifier = Modifier.testTag("grim_vault_dialog"),
+            title = { Text("Encrypted Vault & Sync") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "Exports stay on content:// destinations you pick. Zero cloud upload.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton(
+                        enabled = !busy,
+                        modifier = Modifier.testTag("grim_vault_export_shamir"),
+                        onClick = {
+                            busy = true
+                            scope.launch {
+                                try {
+                                    val bundle = bridge.exportShamirBundle()
+                                    vaultDialog = false
+                                    displayedShamirShares = bundle.shares
+                                    message = "Exported full-stack backup (${bundle.summary.recordCount} records: ${bundle.soulRecordCount} Soul, ${bundle.compCount} comps, ${bundle.draftCount} drafts)."
+                                } catch (e: CancellationException) {
+                                    message = "Backup cancelled."
+                                } catch (e: Exception) {
+                                    message = e.message ?: "Could not export backup."
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        },
+                    ) { Text("Export 2-of-3 Shamir backup") }
+                    OutlinedTextField(
+                        value = sharesInput,
+                        onValueChange = { sharesInput = it },
+                        label = { Text("Paste 2+ GRIM1 share codes") },
+                        maxLines = 4,
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().testTag("grim_vault_shares_input"),
+                    )
+                    TextButton(
+                        enabled = !busy && sharesInput.isNotBlank(),
+                        modifier = Modifier.testTag("grim_vault_restore_shamir"),
+                        onClick = {
+                            val parsedShares = sharesInput.split(Regex("[\\s,]+")).filter { it.isNotBlank() }
+                            busy = true
+                            scope.launch {
+                                try {
+                                    val summary = bridge.restoreShamirBundle(parsedShares)
+                                    sharesInput = ""
+                                    vaultDialog = false
+                                    try {
+                                        exchanges = dependencies.loadHistory()
+                                        loaded = true
+                                        readFailed = false
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        readFailed = true
+                                    }
+                                    message = "Restored ${summary.recordCount} records (sha256 ${summary.recordsSha256.take(12)})."
+                                } catch (e: CancellationException) {
+                                    message = "Restore cancelled."
+                                } catch (e: Exception) {
+                                    message = e.message ?: "Could not restore backup."
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        },
+                    ) { Text("Restore from Shamir shares") }
+                    OutlinedTextField(
+                        value = syncSinceInput,
+                        onValueChange = { syncSinceInput = it.filter(Char::isDigit).take(12) },
+                        label = { Text("Delta since seq") },
+                        singleLine = true,
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().testTag("grim_vault_sync_since"),
+                    )
+                    OutlinedTextField(
+                        value = syncSecretInput,
+                        onValueChange = { syncSecretInput = it },
+                        label = { Text("GRIMSYNC1 passphrase (12+ chars)") },
+                        singleLine = true,
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().testTag("grim_vault_sync_secret"),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            enabled = !busy && syncSecretInput.length >= 12,
+                            modifier = Modifier.testTag("grim_vault_export_delta"),
+                            onClick = {
+                                val since = syncSinceInput.toLongOrNull() ?: 0L
+                                val secret = syncSecretInput.toCharArray()
+                                syncSecretInput = ""
+                                busy = true
+                                scope.launch {
+                                    try {
+                                        val summary = bridge.exportDelta(since, secret)
+                                        vaultDialog = false
+                                        message = "Exported ${summary.exportedCount} delta record(s) (head #${summary.headSeq})."
+                                    } catch (e: CancellationException) {
+                                        message = "Delta export cancelled."
+                                    } catch (e: Exception) {
+                                        message = e.message ?: "Could not export delta."
+                                    } finally {
+                                        Arrays.fill(secret, '\u0000')
+                                        busy = false
+                                    }
+                                }
+                            },
+                        ) { Text("Export delta") }
+                        TextButton(
+                            enabled = !busy && syncSecretInput.length >= 12,
+                            modifier = Modifier.testTag("grim_vault_import_delta"),
+                            onClick = {
+                                val secret = syncSecretInput.toCharArray()
+                                syncSecretInput = ""
+                                busy = true
+                                scope.launch {
+                                    try {
+                                        val imported = bridge.importDelta(secret)
+                                        vaultDialog = false
+                                        message = "Imported $imported new delta record(s)."
+                                    } catch (e: CancellationException) {
+                                        message = "Delta import cancelled."
+                                    } catch (e: Exception) {
+                                        message = e.message ?: "Could not import delta."
+                                    } finally {
+                                        Arrays.fill(secret, '\u0000')
+                                        busy = false
+                                    }
+                                }
+                            },
+                        ) { Text("Import delta") }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { vaultDialog = false }, enabled = !busy) { Text("Close") }
+            },
+        )
+    }
+
+    displayedShamirShares?.let { shares ->
+        AlertDialog(
+            onDismissRequest = {},
+            modifier = Modifier.testTag("grim_shamir_shares_dialog"),
+            title = { Text("Record your 2-of-3 recovery shares") },
+            text = {
+                SelectionContainer {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "Store these shares separately offline. Any 2 restore the archive; they are not saved on this device.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        shares.forEachIndexed { idx, share ->
+                            Text("Share ${idx + 1}: $share", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    modifier = Modifier.testTag("grim_shamir_shares_done"),
+                    onClick = { displayedShamirShares = null },
+                ) { Text("I recorded these shares") }
+            },
+        )
+    }
+
     Column(
         modifier = Modifier.fillMaxSize().testTag("offline_grim_screen")
             .windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(horizontal = 16.dp),
@@ -274,6 +579,37 @@ internal fun OfflineGrimScreen(dependencies: GrimScreenDependencies, onExit: () 
             TextButton(onClick = exit, enabled = !committing, modifier = Modifier.testTag("offline_grim_exit")) { Text("Back") }
             if (readFailed) TextButton(onClick = { reload++ }, enabled = !busy) { Text("Retry") }
             if (readFailed || exchanges.isNotEmpty()) TextButton(onClick = { clearDialog = true }, enabled = !busy) { Text("Clear chat") }
+            if (dependencies.recoveryBridge != null) {
+                TextButton(onClick = { vaultDialog = true }, enabled = !busy, modifier = Modifier.testTag("offline_grim_vault")) {
+                    Text("Vault")
+                }
+            }
+            val voice = dependencies.voiceBridge
+            if (voice != null && voice.isAvailable) {
+                TextButton(
+                    enabled = !busy && loaded,
+                    modifier = Modifier.testTag("offline_grim_voice"),
+                    onClick = {
+                        if (listeningVoice) {
+                            voice.stopListening()
+                            listeningVoice = false
+                        } else {
+                            listeningVoice = true
+                            voice.startListening(
+                                onTranscript = { polished ->
+                                    listeningVoice = false
+                                    draft = polished.take(GRIM_MESSAGE_LIMIT)
+                                    message = "Voice draft ready. Review or tap Send."
+                                },
+                                onError = { err ->
+                                    listeningVoice = false
+                                    message = err
+                                },
+                            )
+                        }
+                    },
+                ) { Text(if (listeningVoice) "Stop mic" else "Voice") }
+            }
         }
         activeSignal?.let { signal ->
             val accent = when (signal.cue) {

@@ -42,6 +42,10 @@ internal enum class GrimAuditKind(val scope: GrimAuditScope) {
     BLE_SECURITY_DROP(GrimAuditScope.LOCAL_BLE),
     LAN_MESH_CALL(GrimAuditScope.LOCAL_LAN),
     LAN_MESH_FALLBACK(GrimAuditScope.LOCAL_LAN),
+    MCP_LOOPBACK_START(GrimAuditScope.LOCAL_LAN),
+    MCP_LOOPBACK_STOP(GrimAuditScope.LOCAL_LAN),
+    MCP_LOOPBACK_CALL(GrimAuditScope.LOCAL_LAN),
+    MCP_AUTH_REJECT(GrimAuditScope.LOCAL_LAN),
     WAN_BLOCKED(GrimAuditScope.WAN_GUARD),
 }
 

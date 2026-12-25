@@ -46,6 +46,7 @@ internal fun grimLocalCommand(input: String): String? {
         "/mesh" -> GrimLanMeshRouter.session.executeCommand(args)
         "/watch" -> com.example.data.companion.GrimWatchBridgeCoordinator.session.executeCommand(args)
         "/margin", "/timer", "/manifest" -> GrimOneBoxTools.execute(command, args)
+        "/mcp" -> GrimLoopbackMcpServer.session.executeCommand(args)
         else -> null
     }
 }

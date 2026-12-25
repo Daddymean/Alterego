@@ -112,7 +112,23 @@ This branch integrates the permissive, low-bloat roadmap pillars into one cohesi
     - Extends `GrimSpokenSourcingParser` with margin/timer fast-paths and routes matching natural-language inputs in `OfflineGrimScreen` straight to `grimLocalCommand` with `0` model calls.
 
 20. **V2-07 Paired-Permutation Eval Gate & Distilled Cross-Harness Lessons (`tools/eval-gate/`, `docs/DISTILLED_LESSONS.md`)**
-    - `hermes_eval_gate.py` (`NousResearch/hermes-agent-self-evolution` MIT pattern): enforces `NEVER`-rule invariants, zero critical-case regressions, and one-sided paired sign-flip permutation significance (`p < 0.05`) over 16 offline benchmark cases.
+    - `hermes_eval_gate.py` (`NousResearch/hermes-agent-self-evolution` MIT pattern): enforces `NEVER`-rule invariants, zero critical-case regressions, and one-sided paired sign-flip permutation significance (`p < 0.05`) over 18 offline benchmark cases.
     - `docs/DISTILLED_LESSONS.md` (`Asymptote-Labs/agent-beacon` MIT pattern) cross-references `docs/evidence_ledger.json` via `[anchor: <id>]` tags checked by `stage0_prefilter.py` alongside `ONEBOX_TOOL_CAP = 3`.
 
+## Wave 6 Additions (SAF Recovery Ceremony UI, Offline Voice Input, Loopback MCP & 1,000-Turn Soak)
 
+21. **SAF Shamir Full-Stack Vault & `GRIMSYNC1` Delta Sync UI (`GrimActiveArchive.kt`, `OfflineGrimScreen.kt`)**
+    - Adds `exportFullStackShamir`, `restoreFullStackShamir`, `exportSoulDeltaToDestination`, and `importSoulDeltaFromDestination` on `GrimUserArchive` and `GrimActiveStores`.
+    - `OfflineGrimScreen.kt` adds `GrimRecoveryUiBridge`, `CreateDocument`/`OpenDocument` launchers (`UriGrimDestination`), a `Vault` toolbar action (`offline_grim_vault`), `grim_vault_dialog` for Shamir `k-of-n` archive export/restore and `GRIMSYNC1` delta export/import, and `grim_shamir_shares_dialog` to display printable share codes once after export.
+
+22. **V2-08 Offline Voice Input & Deterministic Transcript Polisher (`GrimTranscriptPolisher.kt`, `OfflineGrimScreen.kt`)**
+    - Clean-room `georgernstgraf/polished-recognition` (MIT) pattern: `GrimTranscriptPolisher` trims leading fillers, collapses adjacent duplicate stutters, and normalizes spoken karats (`14k`, `18k`, `.925`), decimals, percentages, and dollar figures with zero telemetry.
+    - `AndroidOfflineVoiceDictationBridge` prefers on-device speech recognition (`EXTRA_PREFER_OFFLINE = true`) with a timeout watchdog and feeds polished text solely into the editable draft field (never auto-submitting or auto-writing memory).
+
+23. **Capability-Authenticated Loopback MCP & `/comp seed` Fixture Server (`GrimLoopbackMcpServer.kt`, `GrimFieldSourcing.kt`, `GrimNetworkAudit.kt`)**
+    - Defaults strictly `OFF` (zero threads, zero sockets). `/mcp on [port]` binds solely to `127.0.0.1` and generates a fresh 128-bit Bearer token checked via constant-time `MessageDigest.isEqual` on `POST /deal-check` and `POST /mcp` (JSON-RPC 2.0 `initialize`, `tools/list`, `tools/call` for `comp_search`, `deal_check`, `draft_list`, `soul_hybrid_search`).
+    - Records `MCP_LOOPBACK_START`, `MCP_LOOPBACK_STOP`, `MCP_LOOPBACK_CALL`, and `MCP_AUTH_REJECT` under `GrimAuditScope.LOCAL_LAN`, keeping `0 WAN events`. `/comp seed` populates 6 idempotent reference comps for local deal checking.
+
+24. **1,000-Turn Cross-Project Phone↔Watch Soak & Fault-Injection Harness (`test_cross_project_soak.c`, `CompanionEndToEndSoakTest.kt`)**
+    - `firmware/watch-esp32s3/host_test/test_cross_project_soak.c` runs under ASan/UBSan in `run_host_tests.sh` across MTUs `{23, 64, 128, 185, 247}` with `0xC1`/`0xC2` fault injection, 10 SHA-256 `/comp export` syncs at `MTU = 23`, 5 epoch rotations, 6-digit pairing + 26-band RGB565-BE renders, wrist-raise wakes, 8 s sleep, and closed-loop `TAP -> Reply -> ACK`, plus `--replay-stream <path>` for live Kotlin↔C11 playback.
+    - `CompanionEndToEndSoakTest.kt` drives a 250-turn bidirectional Kotlin↔C11 soak through the compiled C11 binary.

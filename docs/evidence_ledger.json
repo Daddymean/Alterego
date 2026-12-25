@@ -137,6 +137,22 @@
       "kind": "object",
       "claim": "Strictly caps cherry-picked OneBox utilities at ONEBOX_TOOL_CAP = 3 (/margin, /timer, /manifest) with zero daemons.",
       "sha256": "86e3343f5d34123a8b22bfedf649773fff195cc4dd3af8310438cd343dbd4f72"
+    },
+    {
+      "id": "loopback-mcp-auth",
+      "file": "app/src/main/java/com/example/data/grim/GrimLoopbackMcpServer.kt",
+      "symbol": "GrimLoopbackMcpServer",
+      "kind": "class",
+      "claim": "Defaults OFF, binds strictly to 127.0.0.1, and verifies a fresh 128-bit Bearer token in constant time before serving /mcp or /deal-check.",
+      "sha256": "1fe70646ca975c5c7906de64051decb937372171518010c79b55ec214b560b68"
+    },
+    {
+      "id": "transcript-polisher",
+      "file": "app/src/main/java/com/example/data/grim/GrimTranscriptPolisher.kt",
+      "symbol": "GrimTranscriptPolisher",
+      "kind": "object",
+      "claim": "Zero-telemetry deterministic transcript polisher keeping offline voice input strictly HITL inside the editable draft field.",
+      "sha256": "17bde1e441614b092546082e403cd4bc24d6d5b22b9b580bf04dd1f9b91bee4e"
     }
   ]
 }

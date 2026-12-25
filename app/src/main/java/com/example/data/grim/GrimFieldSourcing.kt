@@ -545,6 +545,9 @@ internal object GrimFieldSourcing {
         if (trimmed.equals("export", ignoreCase = true)) {
             return exportCompSnapshot()
         }
+        if (trimmed.equals("seed", ignoreCase = true)) {
+            return seedFixtures()
+        }
         if (trimmed.startsWith("save ", ignoreCase = true)) {
             val rest = trimmed.substring(5).trim()
             val pipe = rest.indexOf('|')
@@ -747,5 +750,41 @@ internal object GrimFieldSourcing {
             .put("sha256", hex)
             .put("items", items)
             .toString()
+    }
+
+    @Synchronized
+    fun seedFixtures(): String {
+        val fixtures = listOf(
+            Triple("Sony Walkman TPS-L2", Triple("650", "480", "820"), Triple("13", "15", "working")),
+            Triple("Seiko 6139-6002 Pogue", Triple("540", "410", "690"), Triple("13", "12", "working")),
+            Triple("Nintendo Game Boy DMG-01 CIB", Triple("240", "180", "310"), Triple("13", "14", "complete")),
+            Triple("Canon AE-1 Program 50mm f1.4", Triple("195", "145", "250"), Triple("13", "16", "tested")),
+            Triple("Leica M3 Double Stroke Body", Triple("1450", "1150", "1780"), Triple("13", "22", "working")),
+            Triple("Morgan Silver Dollar 1881-S MS64", Triple("95", "80", "115"), Triple("10", "6", "graded")),
+        )
+        val current = catalogStore.load()
+        val existingTitles = current.comps.map { it.title.lowercase(Locale.ROOT) }.toMutableSet()
+        val nextComps = current.comps.toMutableList()
+        var nextId = current.nextCompId
+        var added = 0
+        for ((title, prices, meta) in fixtures) {
+            if (!existingTitles.add(title.lowercase(Locale.ROOT))) continue
+            nextComps += GrimCompRecord(
+                id = nextId++,
+                title = title,
+                soldPrice = BigDecimal(prices.first),
+                lowPrice = BigDecimal(prices.second),
+                highPrice = BigDecimal(prices.third),
+                feePercent = BigDecimal(meta.first),
+                shipping = BigDecimal(meta.second),
+                condition = meta.third,
+            )
+            added++
+        }
+        val bounded = nextComps.takeLast(200)
+        if (added > 0) {
+            catalogStore.save(current.copy(comps = bounded, nextCompId = nextId))
+        }
+        return "Seeded $added offline fixture comp(s) (${bounded.size} total in encrypted catalog)."
     }
 }

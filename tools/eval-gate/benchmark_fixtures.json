@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "description": "16 paired offline benchmark cases comparing baseline Alterego vs Reflex-Cortex Fusion across Waves 1-5.",
+  "description": "18 paired offline benchmark cases comparing baseline Alterego vs Reflex-Cortex Fusion across Waves 1-6.",
   "cases": [
     { "id": "review-multiturn-checkpoint", "critical": true, "baseline": 0.50, "candidate": 1.00 },
     { "id": "melt-14k-troy-exact", "critical": true, "baseline": 0.00, "candidate": 1.00 },
@@ -17,6 +17,8 @@
     { "id": "lan-mesh-cidr-wan-block", "critical": true, "baseline": 0.00, "candidate": 1.00 },
     { "id": "onebox-margin-breakeven", "critical": false, "baseline": 0.00, "candidate": 1.00 },
     { "id": "onebox-manifest-concentration", "critical": false, "baseline": 0.00, "candidate": 1.00 },
-    { "id": "zero-wan-audit-proof", "critical": true, "baseline": 0.50, "candidate": 1.00 }
+    { "id": "zero-wan-audit-proof", "critical": true, "baseline": 0.50, "candidate": 1.00 },
+    { "id": "loopback-mcp-deal-check-auth", "critical": true, "baseline": 0.00, "candidate": 1.00 },
+    { "id": "voice-polish-soak-parity-1000", "critical": true, "baseline": 0.00, "candidate": 1.00 }
   ]
 }
