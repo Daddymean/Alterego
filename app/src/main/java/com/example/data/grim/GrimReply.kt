@@ -116,12 +116,18 @@ internal class GrimResponsePolicy(earlier: List<String>) {
     private companion object {
         val whitespace = Regex("""\s+""")
 
-        // Derive Latin-1 membership once. In particular, NEL and NBSP can
-        // match differently on Android and the host JVM.
-        val latin1Spaces = BooleanArray(256).apply {
-            val sample = CharArray(size) { it.toChar() }.concatToString()
+        // Ask the platform regex once per block. Whitespace membership can
+        // differ on Android and the host JVM, including for NBSP and NNBSP.
+        val latin1Spaces = spaceTable('\u0000'..'\u00ff')
+        val punctuation = '\u2000'..'\u206f' // Unicode General Punctuation
+        val punctuationSpaces = spaceTable(punctuation)
+
+        private fun spaceTable(range: CharRange): BooleanArray {
+            val sample = CharArray(range.last - range.first + 1) { range.first + it }.concatToString()
             val matcher = whitespace.toPattern().matcher(sample)
-            while (matcher.find()) fill(true, matcher.start(), matcher.end())
+            return BooleanArray(sample.length).apply {
+                while (matcher.find()) fill(true, matcher.start(), matcher.end())
+            }
         }
     }
 
@@ -138,12 +144,17 @@ internal class GrimResponsePolicy(earlier: List<String>) {
                     continue
                 }
             } else if (!c.isLetterOrDigit()) {
-                // The unknown character might extend a pending run. Let the
-                // platform handle that whole run and the rest of the string.
-                val matcher = whitespace.toPattern().matcher(text)
-                matcher.region(if (start < 0) i else start, text.length)
-                while (matcher.find()) visit(matcher.start(), matcher.end())
-                return
+                if (c !in punctuation) {
+                    // Include any pending run. The next character could extend it.
+                    val matcher = whitespace.toPattern().matcher(text)
+                    matcher.region(if (start < 0) i else start, text.length)
+                    while (matcher.find()) visit(matcher.start(), matcher.end())
+                    return
+                }
+                if (punctuationSpaces[c - punctuation.first]) {
+                    if (start < 0) start = i
+                    continue
+                }
             }
             if (start >= 0) {
                 visit(start, i)
