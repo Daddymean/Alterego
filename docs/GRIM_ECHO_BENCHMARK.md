@@ -293,13 +293,17 @@ cannot establish on-device usage frequency, inference quality or battery cost.
 ## General Punctuation on December 25, 2026
 
 At `cc786dc` a narrow no-break space (U+202F) sent the remaining text
-through the platform matcher. In the 4,600-character scripted repair,
+through the platform matcher. In the initial 4,600-character probe,
 `GrimResponsePolicy.normalized` took 309–349 µs of 361–407 µs per turn.
 The trim and spacing portion took 240–267 µs. With the General Punctuation
 block (U+2000–U+206F) classified once by the same platform regex, those
 ranges were 162–167 µs for normalization, 207–221 µs for the turn and
 94–95 µs for spacing. These are four probe medians per revision using the
-December 24 timing method. The intervals overlap within each turn.
+December 24 timing method. Spacing is included in normalization.
+These probe numbers describe the first implementation (`9b65efe`).
+It slowed long plain prose, so the final version checks the second table
+only where the previous code would have invoked the matcher. Compare
+the final head against main using the protocol below.
 
 The extra 112 Boolean entries retain no message text. Unknown punctuation
 outside the two tables still goes through the matcher with any pending

@@ -138,21 +138,23 @@ internal class GrimResponsePolicy(earlier: List<String>) {
         var start = -1
         for (i in text.indices) {
             val c = text[i]
-            val space = when {
-                c.code < latin1Spaces.size -> latin1Spaces[c.code]
-                c in punctuation -> punctuationSpaces[c - punctuation.first]
-                c.isLetterOrDigit() -> false
-                else -> {
+            if (c.code < latin1Spaces.size) {
+                if (latin1Spaces[c.code]) {
+                    if (start < 0) start = i
+                    continue
+                }
+            } else if (!c.isLetterOrDigit()) {
+                if (c !in punctuation) {
                     // Include any pending run. The next character could extend it.
                     val matcher = whitespace.toPattern().matcher(text)
                     matcher.region(if (start < 0) i else start, text.length)
                     while (matcher.find()) visit(matcher.start(), matcher.end())
                     return
                 }
-            }
-            if (space) {
-                if (start < 0) start = i
-                continue
+                if (punctuationSpaces[c - punctuation.first]) {
+                    if (start < 0) start = i
+                    continue
+                }
             }
             if (start >= 0) {
                 visit(start, i)
