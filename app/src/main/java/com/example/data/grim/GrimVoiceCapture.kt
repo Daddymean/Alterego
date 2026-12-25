@@ -13,6 +13,13 @@ internal object GrimSpokenSourcingParser {
     private val compPrefix = Regex("""^(?:hey\s+)?(?:please\s+)?(?:grim\s+)?(?:comp|deal)\s+check\s+(.+)$""", RegexOption.IGNORE_CASE)
     private val convertRegex = Regex("""^(?:hey\s+)?(?:please\s+)?(?:grim\s+)?convert\s+([+-]?[0-9]+(?:\.[0-9]+)?)\s+([a-zA-Z ]+?)\s+to\s+([a-zA-Z ]+?)[.!?]*$""", RegexOption.IGNORE_CASE)
     private val currentBidRegex = Regex("""^(?:what(?:'s|\s+is)\s+my\s+(?:current(?:\s+max(?:imum)?)?|max(?:imum)?)\s+bid(?:\s+ceiling)?|current(?:\s+max(?:imum)?)?\s+bid(?:\s+ceiling)?)[.!?]*$""", RegexOption.IGNORE_CASE)
+    private val marginPrefix = Regex("""^(?:hey\s+)?(?:please\s+)?(?:grim\s+)?margin\s+check\s+(.+)$""", RegexOption.IGNORE_CASE)
+    private val timerStatusRegex = Regex("""^(?:timer\s+status|how\s+much\s+time(?:\s+is)?\s+left(?:\s+on(?:\s+the|\s+my)?\s+timer)?)[.!?]*$""", RegexOption.IGNORE_CASE)
+    private val timerStartRegex = Regex("""^(?:hey\s+)?(?:please\s+)?start\s+(?:a\s+)?timer\s+(?:for\s+)?([0-9]+)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)(?:\s+(.+?))?[.!?]*$""", RegexOption.IGNORE_CASE)
+    private val costRegex = Regex("""\bcost\s*(?:of\s*|is\s*|at\s*)?\$?([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)\b""", RegexOption.IGNORE_CASE)
+    private val sellRegex = Regex("""\bsell\s*(?:price\s*|for\s*|is\s*|at\s*)?\$?([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)\b""", RegexOption.IGNORE_CASE)
+    private val feesRegex = Regex("""\bfees?\s*(?:of\s*|at\s*)?([0-9]+(?:\.[0-9]+)?)\s*(?:percent|%)?\b""", RegexOption.IGNORE_CASE)
+    private val shipRegex = Regex("""\bship(?:ping)?\s*(?:of\s*|is\s*|at\s*)?\$?([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)\b""", RegexOption.IGNORE_CASE)
 
     private val purityPatterns: List<Pair<Regex, String>> = listOf(
         Regex("""\b(6|8|9|10|12|14|15|18|20|21|22|24)\s*(?:karat|karats|kt|k)\b""", RegexOption.IGNORE_CASE) to "\$1k",
@@ -43,6 +50,31 @@ internal object GrimSpokenSourcingParser {
         if (clean.isEmpty()) return null
 
         if (currentBidRegex.matches(clean)) return "/bid current"
+        if (timerStatusRegex.matches(clean)) return "/timer status"
+
+        timerStartRegex.matchEntire(clean)?.let { m ->
+            val n = m.groupValues[1]
+            val unit = when (m.groupValues[2].lowercase(Locale.ROOT).first()) {
+                'h' -> "h"
+                'm' -> "m"
+                else -> "s"
+            }
+            val label = m.groupValues[3].trim()
+            return if (label.isNotEmpty()) "/timer start $n$unit $label" else "/timer start $n$unit"
+        }
+
+        marginPrefix.matchEntire(clean)?.let { m ->
+            val rest = m.groupValues[1]
+            val cost = costRegex.find(rest)?.groupValues?.get(1)?.replace(",", "") ?: return null
+            val sell = sellRegex.find(rest)?.groupValues?.get(1)?.replace(",", "") ?: return null
+            val fees = feesRegex.find(rest)?.groupValues?.get(1)
+            val ship = shipRegex.find(rest)?.groupValues?.get(1)?.replace(",", "")
+            return buildString {
+                append("/margin cost=").append(cost).append(" sell=").append(sell)
+                if (fees != null) append(" fees=").append(fees).append('%')
+                if (ship != null) append(" ship=").append(ship)
+            }
+        }
 
         convertRegex.matchEntire(clean)?.let { m ->
             val value = m.groupValues[1]

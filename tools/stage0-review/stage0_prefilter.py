@@ -211,6 +211,32 @@ def check_symbol_anchors(root: Path) -> list[str]:
     return []
 
 
+def check_onebox_cap(root: Path) -> list[str]:
+    onebox_file = root / "app/src/main/java/com/example/data/grim/GrimOneBoxTools.kt"
+    if not onebox_file.is_file():
+        return []
+    text = onebox_file.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"const\s+val\s+ONEBOX_TOOL_CAP\s*:\s*Int\s*=\s*(\d+)", text)
+    if not m or int(m.group(1)) != 3:
+        return ["GrimOneBoxTools.kt must enforce ONEBOX_TOOL_CAP: Int = 3"]
+    return []
+
+
+def check_distilled_lessons_anchors(root: Path) -> list[str]:
+    lessons_file = root / "docs/DISTILLED_LESSONS.md"
+    ledger_file = root / "docs/evidence_ledger.json"
+    if not lessons_file.is_file() or not ledger_file.is_file():
+        return []
+    import json
+
+    known = {entry["id"] for entry in json.loads(ledger_file.read_text(encoding="utf-8")).get("anchors", [])}
+    refs = re.findall(r"\[anchor:\s*([A-Za-z0-9_-]+)\]", lessons_file.read_text(encoding="utf-8"))
+    missing = [ref for ref in refs if ref not in known]
+    if missing:
+        return [f"DISTILLED_LESSONS.md references unknown anchor(s): {', '.join(sorted(set(missing)))}"]
+    return []
+
+
 def run_all_checks(root: Path) -> list[str]:
     violations: list[str] = []
     violations.extend(check_manifest(root))
@@ -218,6 +244,8 @@ def run_all_checks(root: Path) -> list[str]:
     violations.extend(check_copyleft_spdx(root))
     violations.extend(check_zero_wan_endpoints(root))
     violations.extend(check_symbol_anchors(root))
+    violations.extend(check_onebox_cap(root))
+    violations.extend(check_distilled_lessons_anchors(root))
     return violations
 
 

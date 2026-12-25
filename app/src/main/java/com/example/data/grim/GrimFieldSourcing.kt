@@ -577,15 +577,18 @@ internal object GrimFieldSourcing {
         val comps = catalogStore.load().comps
         if (comps.isEmpty()) return "No offline comps saved yet. Add one with /comp save <title> | sold=650."
 
+        val queryText = queryWords.joinToString(" ")
         val best = comps.map { comp ->
             val docWords = wordRegex.findAll(comp.title.lowercase(Locale.ROOT)).map { it.value }.toSet()
             val overlap = queryWords.count { it in docWords }
-            val score = overlap.toDouble() / queryWords.size.toDouble()
-            comp to score
-        }.maxByOrNull { it.second }
+            val lexicalScore = overlap.toDouble() / queryWords.size.toDouble()
+            val vecScore = GrimFeatureHashVectorizer.similarity(queryText, comp.title).toDouble().coerceAtLeast(0.0)
+            val combined = maxOf(lexicalScore, 0.45 * lexicalScore + 0.55 * vecScore)
+            Triple(comp, lexicalScore, if (lexicalScore > 0.0 || vecScore >= 0.38) combined else 0.0)
+        }.maxByOrNull { it.third }
 
-        if (best == null || best.second <= 0.0) {
-            return "No offline comp matched '${queryWords.joinToString(" ")}'."
+        if (best == null || best.third <= 0.0) {
+            return "No offline comp matched '$queryText'."
         }
         val comp = best.first
         val feeFactor = BigDecimal.ONE - comp.feePercent.movePointLeft(2)

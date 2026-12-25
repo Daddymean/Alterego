@@ -121,6 +121,22 @@
       "kind": "fun",
       "claim": "Permits only numeric loopback, RFC1918, Tailscale CGNAT (100.64.0.0/10), and private IPv6 literals without DNS lookup.",
       "sha256": "1ff038c2b30429bdb71142a6d7ba469e258d8655507b43f89c89f6234ca7b158"
+    },
+    {
+      "id": "cortex-feature-hash",
+      "file": "app/src/main/java/com/example/data/grim/GrimSovereignCortexIndex.kt",
+      "symbol": "GrimFeatureHashVectorizer",
+      "kind": "object",
+      "claim": "Pure-Kotlin 128-D signed feature-hashing vectorizer powering zero-plaintext hybrid RRF retrieval and /comp typo matching.",
+      "sha256": "23468c427a370d9f3526bcd9c310b6cfeb4b3322cfd329f0c086ad370d423ff0"
+    },
+    {
+      "id": "onebox-three-tool-cap",
+      "file": "app/src/main/java/com/example/data/grim/GrimOneBoxTools.kt",
+      "symbol": "GrimOneBoxTools",
+      "kind": "object",
+      "claim": "Strictly caps cherry-picked OneBox utilities at ONEBOX_TOOL_CAP = 3 (/margin, /timer, /manifest) with zero daemons.",
+      "sha256": "86e3343f5d34123a8b22bfedf649773fff195cc4dd3af8310438cd343dbd4f72"
     }
   ]
 }

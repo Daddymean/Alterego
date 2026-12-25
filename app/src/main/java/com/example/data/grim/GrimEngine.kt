@@ -29,7 +29,7 @@ internal enum class GrimCommand(val command: String) {
         }
         STATS -> GrimPerformance.session.report() + "\n" + GrimTrafficWindow.session.report() + "\n" + GrimNetworkAuditLog.session.summaryLine()
         AUDIT -> GrimNetworkAuditLog.session.detailReport()
-        HELP -> "/remember topic = fact • /memory [off|on|hygiene] • /correct topic = fact • /forget topic • /review • /calc • /bid • /melt • /comp • /convert • /draft • /soul • /voice • /morning • /mesh • /stats [reset] • /audit • /privacy • /count"
+        HELP -> "/remember topic = fact • /memory [off|on|hygiene] • /correct topic = fact • /forget topic • /review • /calc • /bid • /melt • /comp • /convert • /draft • /margin • /timer • /manifest • /soul • /voice • /morning • /watch • /mesh • /stats [reset] • /audit • /privacy • /count"
         PRIVACY -> "Recent chat is used. /memory off pauses note retrieval. Attached topic names stay in chat until cleared. Memory, chat, network audit, and field comps are encrypted on this device with the Android Keystore and stay separate from each other and from the journal. A recovery archive is written only to a destination you choose. No cloud upload or cloud fallback. Up to $GRIM_HISTORY_LIMIT exchanges stay on this device."
         COUNT -> "$savedTurns of $GRIM_HISTORY_LIMIT exchanges saved on this device."
     }

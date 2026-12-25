@@ -94,8 +94,29 @@ internal fun OfflineGrimScreen(onExit: () -> Unit) {
     val history = stores.history
     val memory = stores.memory
     val engine = remember { createGrimEngine() }
+    val bridgeScope = rememberCoroutineScope()
+    DisposableEffect(context) {
+        val coordinator = com.example.data.companion.GrimWatchBridgeCoordinator.session
+        coordinator.attachAndroidLinkFactory { gate, allowlist, onDecision ->
+            com.example.data.companion.AndroidWatchBleLinkAdapter(
+                context = context,
+                gate = gate,
+                allowlist = allowlist,
+                scope = bridgeScope,
+                onGateDecision = onDecision,
+            )
+        }
+        onDispose { coordinator.detachAndroidLinkFactory() }
+    }
     val dependencies = remember(history, memory, engine) {
-        GrimScreenDependencies(engine, history::load, history::save, memory::recall, memory::execute)
+        GrimScreenDependencies(
+            engine = engine,
+            loadHistory = history::load,
+            saveHistory = history::save,
+            recall = memory::recall,
+            runMemoryCommand = memory::execute,
+            companionBridge = com.example.data.companion.GrimWatchBridgeCoordinator.session,
+        )
     }
     OfflineGrimScreen(dependencies, onExit)
 }
@@ -162,7 +183,8 @@ internal fun OfflineGrimScreen(dependencies: GrimScreenDependencies, onExit: () 
 
     var modelRequested by remember { mutableStateOf(false) }
     val command = remember(draft) { GrimCommand.parse(draft) }
-    val local = draft.trimStart().startsWith('/') && draft.trim() != "/review"
+    val fastPathCommand = remember(draft) { com.example.data.grim.GrimSpokenSourcingParser.toDeterministicCommand(draft) }
+    val local = (draft.trimStart().startsWith('/') && draft.trim() != "/review") || fastPathCommand != null
     val needsModel = draft.isNotBlank() && !local
     LaunchedEffect(needsModel, modelRequested) {
         if (needsModel && !modelRequested) modelRequested = true
@@ -380,8 +402,8 @@ internal fun OfflineGrimScreen(dependencies: GrimScreenDependencies, onExit: () 
                     return@send
                 }
                 val prompt = draft.trim()
-                // Exact arithmetic runs in code: no model call, no history write.
-                val localResult = grimLocalCommand(prompt)
+                // Exact arithmetic and deterministic natural-language fast-paths run in code: no model call, no history write.
+                val localResult = grimLocalCommand(fastPathCommand ?: prompt)
                 if (localResult != null) {
                     message = localResult
                     draft = ""

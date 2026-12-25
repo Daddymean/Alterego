@@ -1,6 +1,5 @@
 package com.example.data.grim
 
-import android.database.sqlite.SQLiteDatabase
 import android.os.Build
 import androidx.annotation.RequiresApi
 import java.io.File
@@ -241,88 +240,6 @@ internal class EncryptedFileGrimSovereignSoulStore(
     }
 }
 
-/** Pure in-memory SQLite FTS4 index: zero plaintext index bytes ever hit disk. */
-private class GrimSoulFtsIndex {
-    private val reservedOps = setOf("and", "or", "not", "near")
-    private val tokenRegex = Regex("""[\p{L}\p{N}]+""")
-    private var db: SQLiteDatabase? = null
-
-    private fun ensureDb(): SQLiteDatabase {
-        db?.let { return it }
-        return SQLiteDatabase.create(null).also { created ->
-            created.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS soul_fts USING fts4(seq, kind, title, body, tags);")
-            db = created
-        }
-    }
-
-    @Synchronized
-    fun index(record: GrimVerbatimRecord) {
-        val database = ensureDb()
-        database.execSQL(
-            "INSERT INTO soul_fts(seq, kind, title, body, tags) VALUES (?, ?, ?, ?, ?);",
-            arrayOf<Any>(
-                record.seq.toString(),
-                record.kind.name,
-                record.title,
-                record.body,
-                record.tags.joinToString(" "),
-            )
-        )
-    }
-
-    @Synchronized
-    fun rebuild(records: List<GrimVerbatimRecord>) {
-        wipe()
-        val database = ensureDb()
-        database.beginTransaction()
-        try {
-            for (rec in records) {
-                database.execSQL(
-                    "INSERT INTO soul_fts(seq, kind, title, body, tags) VALUES (?, ?, ?, ?, ?);",
-                    arrayOf<Any>(
-                        rec.seq.toString(),
-                        rec.kind.name,
-                        rec.title,
-                        rec.body,
-                        rec.tags.joinToString(" "),
-                    )
-                )
-            }
-            database.setTransactionSuccessful()
-        } finally {
-            database.endTransaction()
-        }
-    }
-
-    @Synchronized
-    fun wipe() {
-        db?.execSQL("DELETE FROM soul_fts;")
-    }
-
-    @Synchronized
-    fun searchSeqs(rawQuery: String, limit: Int): List<Long> {
-        val tokens = tokenRegex.findAll(rawQuery.lowercase(Locale.ROOT))
-            .map { it.value }
-            .filter { it.isNotEmpty() && it !in reservedOps }
-            .distinct()
-            .take(8)
-            .toList()
-        if (tokens.isEmpty()) return emptyList()
-        val ftsQuery = tokens.joinToString(" ") { tok -> if (tok.length >= 2) "$tok*" else tok }
-        val database = ensureDb()
-        val results = mutableListOf<Long>()
-        database.rawQuery(
-            "SELECT seq FROM soul_fts WHERE soul_fts MATCH ? LIMIT ?;",
-            arrayOf(ftsQuery, limit.toString())
-        ).use { cursor ->
-            while (cursor.moveToNext()) {
-                cursor.getString(0).toLongOrNull()?.let { results += it }
-            }
-        }
-        return results
-    }
-}
-
 internal class GrimSovereignSoul(
     store: GrimSovereignSoulStore = InMemoryGrimSovereignSoulStore(),
     private val clock: () -> Long = { System.currentTimeMillis() },
@@ -330,7 +247,7 @@ internal class GrimSovereignSoul(
     private var backingStore: GrimSovereignSoulStore = store
     private var anchorPrevSha256: String = GENESIS_HASH
     private val archive = mutableListOf<GrimVerbatimRecord>()
-    private val fts = GrimSoulFtsIndex()
+    private val cortex = GrimSovereignCortexIndex()
 
     init {
         hydrateLocked()
@@ -342,7 +259,7 @@ internal class GrimSovereignSoul(
         anchorPrevSha256 = if (dropCount > 0) loaded.records[dropCount - 1].entrySha256 else loaded.anchorPrevSha256
         archive.clear()
         archive.addAll(kept)
-        runCatching { fts.rebuild(archive) }
+        runCatching { cortex.rebuild(archive) }
     }
 
     private fun hydrateLocked() {
@@ -385,7 +302,7 @@ internal class GrimSovereignSoul(
             val evicted = archive.removeAt(0)
             anchorPrevSha256 = evicted.entrySha256
         }
-        runCatching { fts.index(rec) }
+        runCatching { cortex.index(rec) }
         try {
             backingStore.saveSnapshot(GrimSoulSnapshot(anchorPrevSha256, archive.toList()))
         } catch (_: Exception) {
@@ -500,9 +417,9 @@ internal class GrimSovereignSoul(
             }
         }
         if (trimmed) {
-            runCatching { fts.rebuild(archive) }
+            runCatching { cortex.rebuild(archive) }
         } else {
-            novel.forEach { rec -> runCatching { fts.index(rec) } }
+            novel.forEach { rec -> runCatching { cortex.index(rec) } }
         }
         try {
             backingStore.saveSnapshot(GrimSoulSnapshot(anchorPrevSha256, archive.toList()))
@@ -517,25 +434,44 @@ internal class GrimSovereignSoul(
 
     @Synchronized
     fun rebuildIndex(): Int {
-        fts.rebuild(archive)
+        cortex.rebuild(archive)
         return archive.size
     }
 
     @Synchronized
     fun wipeDerivedIndexForTest() {
-        fts.wipe()
+        cortex.wipe()
     }
 
     @Synchronized
     fun search(query: String, limit: Int = 8): List<GrimVerbatimRecord> {
         val seqs = try {
-            fts.searchSeqs(query, limit)
+            cortex.searchLexicalSeqs(query, limit)
         } catch (_: Exception) {
             emptyList()
         }
         if (seqs.isEmpty()) return emptyList()
         val bySeq = archive.associateBy { it.seq }
         return seqs.mapNotNull { bySeq[it] }.sortedByDescending { it.seq }
+    }
+
+    @Synchronized
+    fun searchHybrid(query: String, limit: Int = 8): List<Pair<GrimVerbatimRecord, Float>> {
+        val scored = try {
+            cortex.searchHybridSeqs(query, limit)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        if (scored.isEmpty()) return emptyList()
+        val bySeq = archive.associateBy { it.seq }
+        return scored.mapNotNull { (seq, score) -> bySeq[seq]?.let { it to score } }
+    }
+
+    @Synchronized
+    fun queryGraph(entity: String, limit: Int = 12): List<GrimOntologyEdge> = try {
+        cortex.queryGraph(entity, limit)
+    } catch (_: Exception) {
+        emptyList()
     }
 
     fun executeCommand(args: String): String {
@@ -561,6 +497,22 @@ internal class GrimSovereignSoul(
                     "#${r.seq} [${r.kind.name}] ${r.title}: ${r.body.take(120)}"
                 }
             }
+            "hybrid" -> {
+                if (rest.isEmpty()) return "Use /soul hybrid <keywords>"
+                val hits = searchHybrid(rest)
+                if (hits.isEmpty()) return "No hybrid archive matches for '$rest'."
+                hits.joinToString("\n") { (r, score) ->
+                    "#${r.seq} [${r.kind.name}] (score ${String.format(Locale.ROOT, "%.3f", score)}) ${r.title}: ${r.body.take(120)}"
+                }
+            }
+            "graph" -> {
+                if (rest.isEmpty()) return "Use /soul graph <entity>"
+                val edges = queryGraph(rest)
+                if (edges.isEmpty()) return "No graph edges for '$rest'."
+                edges.joinToString("\n") { e ->
+                    "#${e.seq} ${e.subject} --[${e.predicate.name}]--> ${e.obj}"
+                }
+            }
             "verify" -> {
                 val v = verifyIntegrity()
                 if (v.valid) {
@@ -571,12 +523,12 @@ internal class GrimSovereignSoul(
             }
             "rebuild" -> {
                 val count = rebuildIndex()
-                "Rebuilt FTS4 index ($count records) from encrypted verbatim archive."
+                "Rebuilt FTS4 index ($count records) from encrypted verbatim archive (hybrid vector + ontology graph ready)."
             }
             "sync", "syncstatus" -> synchronized(this) {
                 "Sovereign Soul sync cursor: seq #${headSeq()} · head ${headSha256().take(12)} · anchor ${anchorPrevSha256.take(12)} (${archive.size} local records)."
             }
-            else -> "Use /soul note <text>, /soul search <query>, /soul verify, /soul rebuild, or /soul syncstatus."
+            else -> "Use /soul note <text>, /soul search <query>, /soul hybrid <query>, /soul graph <entity>, /soul verify, /soul rebuild, or /soul syncstatus."
         }
     }
 
@@ -585,7 +537,7 @@ internal class GrimSovereignSoul(
         backingStore = InMemoryGrimSovereignSoulStore()
         anchorPrevSha256 = GENESIS_HASH
         archive.clear()
-        runCatching { fts.wipe() }
+        runCatching { cortex.wipe() }
     }
 
     companion object {

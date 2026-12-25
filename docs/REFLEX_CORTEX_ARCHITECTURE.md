@@ -96,3 +96,23 @@ This branch integrates the permissive, low-bloat roadmap pillars into one cohesi
     - `package_web_flasher.py` (`Daddymean/keithpod-flasher` pattern): merges `bootloader.bin` (`0x0`), `partition-table.bin` (`0x8000`), and `companion_watch.bin` (`0x10000`) with `0xFF` padding into `waveshare_amoled206-factory.bin` + `manifest.json` + `SHA256SUMS`.
     - `tools/watch-flasher/index.html`: zero-CDN offline Web Serial flasher & interactive 410×502 CO5300 Somatic HUD + `0xC1`/`0xC2` packet simulator.
 
+## Wave 5 Additions (Hybrid Cortex Index, Production Watch Coordinator, V2-06 OneBox & V2-07 Eval Gate)
+
+17. **Zero-Plaintext Hybrid Vector + SQLite Ontology Graph (`GrimSovereignCortexIndex.kt`, `GrimSovereignSoul.kt`, `GrimFieldSourcing.kt`)**
+    - Inspired by `liliang-cn/cortexdb` (MIT) and `alibaba/zvec` (Apache-2.0) with zero native blobs and zero disk writes.
+    - `GrimFeatureHashVectorizer`: 128-D signed feature hashing over word unigrams, bigrams, and padded character 3/4-grams (bridging compact model numbers like `TPS-L2` ↔ `tpsl2`).
+    - Typed `cortex_edges` SQLite ontology graph (`SOLD_FOR`, `ASKING`, `PURITY`, `HAS_TAG`, `ACTION_TASK`) with 1-hop + 2-hop lookup (`/soul graph <entity>`) and Reciprocal Rank Fusion (`/soul hybrid <query>`). Also upgrades `/comp` lookup with typo-tolerant vector fallback.
+
+18. **Production Pixel-to-Watch BLE Bridge Coordinator (`GrimWatchBridgeCoordinator.kt`, `CompanionReflexRouter.kt`, `OfflineGrimScreen.kt`)**
+    - Fail-closed `/watch [status|bind <id> <MAC>|sync|unbind]` coordinator connecting `GrimSomaticBridge`, `OfflineGrimScreen` (`GrimCompanionUiBridge`), `CompanionGate`, `CompanionReflexRouter` (`comp.sync` TAP), and `AndroidCompanionBleTransport`.
+    - Emits zero BLE scans or radio traffic when unbound; redacts Bluetooth MACs in all replies and audit records; streams bounded `<= 4096 B` `/comp export` snapshots over `0xC2` chunks.
+
+19. **V2-06 Three-Tool Deterministic OneBox Suite & Natural-Language Fast-Path (`GrimOneBoxTools.kt`, `GrimVoiceCapture.kt`, `OfflineGrimScreen.kt`)**
+    - Enforces `ONEBOX_TOOL_CAP = 3`: `/margin` (exact `BigDecimal` fee/net/break-even/ROI + somatic cue), `/timer` (auction countdown + lap splits), and `/manifest` (box-lot tally + top-heavy `CONCENTRATION WARNING`).
+    - Extends `GrimSpokenSourcingParser` with margin/timer fast-paths and routes matching natural-language inputs in `OfflineGrimScreen` straight to `grimLocalCommand` with `0` model calls.
+
+20. **V2-07 Paired-Permutation Eval Gate & Distilled Cross-Harness Lessons (`tools/eval-gate/`, `docs/DISTILLED_LESSONS.md`)**
+    - `hermes_eval_gate.py` (`NousResearch/hermes-agent-self-evolution` MIT pattern): enforces `NEVER`-rule invariants, zero critical-case regressions, and one-sided paired sign-flip permutation significance (`p < 0.05`) over 16 offline benchmark cases.
+    - `docs/DISTILLED_LESSONS.md` (`Asymptote-Labs/agent-beacon` MIT pattern) cross-references `docs/evidence_ledger.json` via `[anchor: <id>]` tags checked by `stage0_prefilter.py` alongside `ONEBOX_TOOL_CAP = 3`.
+
+

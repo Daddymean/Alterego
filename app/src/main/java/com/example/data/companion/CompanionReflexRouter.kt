@@ -26,6 +26,7 @@ internal class CompanionReflexRouter(
     private val watchAddressProvider: () -> String = { "watch-ble" },
     private val onBargeIn: () -> Unit = {},
     private val onDownlinkEnqueued: (CompanionDownlinkAction) -> Unit = {},
+    private val onCompSyncRequested: () -> String? = { null },
 ) {
     private var nextTurnId = 1L
     private var lastSignalTurn: Long? = null
@@ -80,12 +81,7 @@ internal class CompanionReflexRouter(
         )
     }
 
-    fun onWatchEnvelope(
-        envelope: CompanionEnvelope,
-        receivedAtMs: Long,
-        nowWallMs: Long,
-    ): CompanionGate.Decision {
-        val decision = gate.receive(envelope, receivedAtMs, receivedAtMs, nowWallMs)
+    internal fun onGateDecision(decision: CompanionGate.Decision) {
         when (decision) {
             is CompanionGate.Decision.Accepted -> handleAcceptedAction(decision.action)
             is CompanionGate.Decision.Rejected -> auditLog.record(
@@ -99,6 +95,15 @@ internal class CompanionReflexRouter(
                 detail = "drop:${decision.reason.name}"
             )
         }
+    }
+
+    fun onWatchEnvelope(
+        envelope: CompanionEnvelope,
+        receivedAtMs: Long,
+        nowWallMs: Long,
+    ): CompanionGate.Decision {
+        val decision = gate.receive(envelope, receivedAtMs, receivedAtMs, nowWallMs)
+        onGateDecision(decision)
         return decision
     }
 
@@ -113,6 +118,7 @@ internal class CompanionReflexRouter(
                     "bid.current" -> bidCurrentResult().lineSequence().first().take(240)
                     "lot.confirm" -> grimLocalCommand("/draft confirm watch-tap").orEmpty().take(240)
                     "lot.pass" -> "Passed on current lot."
+                    "comp.sync" -> (onCompSyncRequested() ?: "Comp cache ready on phone.").take(240)
                     else -> return
                 }
                 val turn = synchronized(this) { nextTurnId++ }

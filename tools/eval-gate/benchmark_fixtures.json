@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "description": "16 paired offline benchmark cases comparing baseline Alterego vs Reflex-Cortex Fusion across Waves 1-5.",
+  "cases": [
+    { "id": "review-multiturn-checkpoint", "critical": true, "baseline": 0.50, "candidate": 1.00 },
+    { "id": "melt-14k-troy-exact", "critical": true, "baseline": 0.00, "candidate": 1.00 },
+    { "id": "melt-sterling-grains-exact", "critical": true, "baseline": 0.00, "candidate": 1.00 },
+    { "id": "bid-ceiling-correction-supersede", "critical": true, "baseline": 0.80, "candidate": 1.00 },
+    { "id": "comp-typo-vector-retrieval", "critical": false, "baseline": 0.00, "candidate": 0.90 },
+    { "id": "soul-hybrid-rrf-recall", "critical": false, "baseline": 0.25, "candidate": 0.95 },
+    { "id": "soul-ontology-graph-triples", "critical": false, "baseline": 0.00, "candidate": 0.90 },
+    { "id": "soul-sliding-window-2005-chain", "critical": true, "baseline": 0.00, "candidate": 1.00 },
+    { "id": "shamir-2of3-fullstack-restore", "critical": true, "baseline": 0.00, "candidate": 1.00 },
+    { "id": "watch-c2-mtu23-comp-sync", "critical": true, "baseline": 0.00, "candidate": 1.00 },
+    { "id": "watch-barge-in-cancel", "critical": true, "baseline": 0.40, "candidate": 1.00 },
+    { "id": "voice-hitl-zero-auto-write", "critical": true, "baseline": 0.00, "candidate": 1.00 },
+    { "id": "lan-mesh-cidr-wan-block", "critical": true, "baseline": 0.00, "candidate": 1.00 },
+    { "id": "onebox-margin-breakeven", "critical": false, "baseline": 0.00, "candidate": 1.00 },
+    { "id": "onebox-manifest-concentration", "critical": false, "baseline": 0.00, "candidate": 1.00 },
+    { "id": "zero-wan-audit-proof", "critical": true, "baseline": 0.50, "candidate": 1.00 }
+  ]
+}

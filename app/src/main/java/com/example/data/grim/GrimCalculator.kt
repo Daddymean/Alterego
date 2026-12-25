@@ -44,6 +44,8 @@ internal fun grimLocalCommand(input: String): String? {
         "/soul" -> GrimSovereignSoul.session.executeCommand(args)
         "/voice" -> GrimVoiceNoteStructurer.executeCommand(args)
         "/mesh" -> GrimLanMeshRouter.session.executeCommand(args)
+        "/watch" -> com.example.data.companion.GrimWatchBridgeCoordinator.session.executeCommand(args)
+        "/margin", "/timer", "/manifest" -> GrimOneBoxTools.execute(command, args)
         else -> null
     }
 }
