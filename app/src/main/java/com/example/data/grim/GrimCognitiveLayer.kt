@@ -45,4 +45,28 @@ internal object GrimCognitiveLayer {
         appendLine("Reply to the latest user message in plain text:")
         append(JSONObject.quote(message.take(GRIM_MESSAGE_LIMIT)))
     }
+
+    private val correctionOrQuantity = Regex(
+        """[\p{N}\p{Sc}%]|\b(?:correction|corrected|actually|instead|rather than|not)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Under a tight token budget, drop older assistant prose before older user
+     * corrections or amounts. Stay inside the exact selected history window;
+     * do not retrieve more history, infer facts, or change saved memories.
+     * If even this cannot fit, the existing allocator fails closed.
+     */
+    fun compactContext(history: List<GrimExchange>, message: String, plan: GrimTurnPlan, keep: Int): String {
+        val selected = GrimContextPolicy.select(history, plan)
+        val older = selected.dropLast(keep)
+        val recent = context(history.takeLast(keep), message, plan)
+        if (older.none { correctionOrQuantity.containsMatchIn(it.message) }) return recent
+        return buildString {
+            appendLine("Newer user corrections win.")
+            appendLine("Recent chat:")
+            older.forEach { turn -> appendLine(JSONObject().put("user", turn.message).toString()) }
+            append(recent.removePrefix("Recent chat:\n"))
+        }
+    }
 }
