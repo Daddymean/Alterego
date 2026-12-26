@@ -21,7 +21,8 @@ class ExampleRobolectricTest {
   fun `read string from context`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
-    assertEquals("Mirror Persona", appName)
+    assertEquals("Grim Lab", appName)
+    assertEquals("com.aistudio.mirrorpersona.zkvypw.grimlab20261226", BuildConfig.APPLICATION_ID)
   }
 
   @Test
