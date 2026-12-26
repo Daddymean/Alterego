@@ -1,0 +1,43 @@
+name: Waveshare board lab HOLD verification
+on:
+  push:
+    branches: ['frank/ghost-board-lab-hold']
+    paths:
+      - 'firmware/watch-board-lab/**'
+      - '.github/workflows/watch-board-lab-verification.yml'
+permissions:
+  contents: read
+concurrency:
+  group: board-lab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test pure board model
+        working-directory: firmware/watch-board-lab
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I main main/lab_model.c host_test/test_model.c -o /tmp/ghost-board-test
+          /tmp/ghost-board-test
+      - name: Compile pinned ESP32-S3 target (no flash)
+        shell: bash
+        run: |
+          set -eo pipefail
+          sdk="$RUNNER_TEMP/esp-idf"
+          export IDF_TOOLS_PATH="$RUNNER_TEMP/esp-idf-tools"
+          git clone --depth 1 --branch v5.5.2 https://github.com/espressif/esp-idf.git "$sdk"
+          test "$(git -C "$sdk" rev-parse HEAD)" = 30aaf64524299d3bde422ca9a2848090d1bc5d0f
+          git -C "$sdk" submodule update --init --recursive --depth 1 --jobs 4
+          if git -C "$sdk" submodule status --recursive | grep -E '^[+U-]'; then exit 1; fi
+          "$sdk/install.sh" esp32s3
+          source "$sdk/export.sh"
+          cd firmware/watch-board-lab
+          idf.py -D IDF_TARGET=esp32s3 build
+          cat dependencies.lock
+          sha256sum build/ghost_board_lab.bin build/bootloader/bootloader.bin build/partition_table/partition-table.bin
+          python "$IDF_PATH/components/partition_table/gen_esp32part.py" build/partition_table/partition-table.bin
+          git rev-parse HEAD
