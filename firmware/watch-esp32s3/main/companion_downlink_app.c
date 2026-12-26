@@ -119,12 +119,19 @@ static int64_t wall_clock_ms(void)
     return ms < 1600000000000LL ? 0 : ms;
 }
 
-void companion_downlink_on_write(const uint8_t *packet, size_t len, bool link_secured)
+bool companion_downlink_on_write(const uint8_t *packet, size_t len, bool link_secured)
 {
     char dev[CP_MAX_DEVICE_ID_LEN + 1];
+    if (s_lock == NULL) return false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    /* Fetch identity inside the downlink lock, so packets cannot resurrect a
+     * prior screen after a scope transition has reset the receiver. */
     companion_watch_device_id(dev);
     int64_t now = esp_timer_get_time() / 1000;
-    if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (dev[0] == '\0') {
+        xSemaphoreGive(s_lock);
+        return false;
+    }
     bool done = false;
     cp_down_status_t ds = CP_DOWN_OK;
     cp_down_decision_t d = cp_down_on_write(&s_assembler, &s_rx, &s_status, &s_sink, packet, len, dev,
@@ -133,4 +140,5 @@ void companion_downlink_on_write(const uint8_t *packet, size_t len, bool link_se
     if (d != CP_DOWN_ACCEPT && d != CP_DOWN_INCOMPLETE) {
         ESP_LOGD(TAG, "phone message dropped (decision %d, decode %d)", (int)d, (int)ds);
     }
+    return true;
 }

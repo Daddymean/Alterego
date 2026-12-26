@@ -59,8 +59,8 @@ void companion_downlink_init(void);
 /** Clears reassembly, ordering state and the current screen (disconnect, new pairing, bond clear). */
 void companion_downlink_reset(void);
 /** Handles one GATT write packet on 7b6a0003. */
-void companion_downlink_on_write(const uint8_t *packet, size_t len, bool link_secured);
-/** Copies the current pairing-scoped device id (NUL-terminated). */
+bool companion_downlink_on_write(const uint8_t *packet, size_t len, bool link_secured);
+/** Copies the ready pairing-scoped device id, or an empty string while held. */
 void companion_watch_device_id(char out[CP_MAX_DEVICE_ID_LEN + 1]);
 
 /* ---- Wake word engine (wake_word_engine.c) ---- */

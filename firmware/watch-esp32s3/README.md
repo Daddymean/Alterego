@@ -124,6 +124,22 @@ guard, not proof of safe partition replacement, pairing-time persistence, or liv
 hardware migration. Check the exact flash map and preserve the existing board data
 before any hardware test.
 
+### Pairing scope storage hold
+
+Scope rotation now holds inbound and outbound message processing while the
+watch commits a pending marker, the next epoch, and the rotated identity.
+Only after the completion marker is committed is normal traffic enabled.
+If a write fails, no retry or automatic erase can reopen the current scope.
+An existing nonzero or unreadable marker stops boot before BLE; a verified
+backup and explicit recovery plan are required. A failed explicit bond clear
+also leaves the scope held, rather than reporting successful rotation.
+
+This is a limited storage-failure guard, not a complete pairing transaction:
+the new-bond callback runs after NimBLE has stored keys, so interruption before
+the marker becomes durable remains an open gate. The fault tests model
+read/write/commit failures and do not establish physical NVS power-loss
+atomicity or authenticated pairing. Do not flash this HOLD candidate.
+
 ## Host tests
 
 ```bash

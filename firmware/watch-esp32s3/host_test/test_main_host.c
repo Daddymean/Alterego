@@ -60,31 +60,35 @@ uint32_t esp_random(void) { return 7; }
 static esp_err_t s_init_error, s_open_error, s_id_read_error = ESP_ERR_NVS_NOT_FOUND;
 static esp_err_t s_epoch_read_error = ESP_ERR_NVS_NOT_FOUND, s_id_write_error, s_epoch_write_error, s_commit_error;
 static bool s_existing_id;
+static esp_err_t s_pending_read_error = ESP_ERR_NVS_NOT_FOUND;
+static uint32_t s_pending_value;
+static int s_pending_writes, s_downlink_resets, s_commit_calls, s_commit_fail_at;
+static bool s_fail_marker_clear;
 static int s_init_calls, s_erase_calls, s_id_writes, s_epoch_writes, s_ble_starts;
 esp_err_t nvs_flash_init(void) { return ++s_init_calls == 1 ? s_init_error : ESP_OK; }
 esp_err_t nvs_flash_erase(void) { s_erase_calls++; return ESP_OK; }
 esp_err_t nvs_open(const char *ns, int m, nvs_handle_t *h) { (void)ns; (void)m; *h = 1; return s_open_error; }
 esp_err_t nvs_get_str(nvs_handle_t h, const char *k, char *o, size_t *l) { (void)h; (void)k; (void)l; if (s_id_read_error == ESP_OK) strcpy(o, s_existing_id ? "existing123" : "invalid!"); return s_id_read_error; }
 esp_err_t nvs_set_str(nvs_handle_t h, const char *k, const char *v) { (void)h; (void)k; (void)v; s_id_writes++; return s_id_write_error; }
-esp_err_t nvs_get_u32(nvs_handle_t h, const char *k, uint32_t *o) { (void)h; (void)k; if (s_epoch_read_error == ESP_OK) *o = 7; return s_epoch_read_error; }
-esp_err_t nvs_set_u32(nvs_handle_t h, const char *k, uint32_t v) { (void)h; (void)k; (void)v; s_epoch_writes++; return s_epoch_write_error; }
-esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return s_commit_error; }
+esp_err_t nvs_get_u32(nvs_handle_t h, const char *k, uint32_t *o) { (void)h; if (!strcmp(k, "scope_pending")) { if (s_pending_read_error == ESP_OK) *o = s_pending_value; return s_pending_read_error; } if (s_epoch_read_error == ESP_OK) *o = 7; return s_epoch_read_error; }
+esp_err_t nvs_set_u32(nvs_handle_t h, const char *k, uint32_t v) { (void)h; if (!strcmp(k, "scope_pending")) { s_pending_writes++; if (v == 0 && s_fail_marker_clear) return ESP_FAIL; s_pending_value = v; return ESP_OK; } s_epoch_writes++; return s_epoch_write_error; }
+esp_err_t nvs_commit(nvs_handle_t h) { (void)h; s_commit_calls++; return s_commit_calls == s_commit_fail_at ? ESP_FAIL : s_commit_error; }
 esp_err_t gpio_config(const gpio_config_t *c) { (void)c; return ESP_OK; }
 int gpio_get_level(int p) { (void)p; return 1; }
 
 /* ---- BLE stubs ---- */
 static bool s_link_ready = true;
-static int s_notify_fail;
+static int s_notify_fail, s_clear_fail, s_clear_calls;
 bool companion_ble_link_ready(void) { return s_link_ready; }
 uint16_t companion_ble_link_mtu(void) { return 247; }
 int companion_ble_notify(const uint8_t *p, uint16_t l) { (void)p; (void)l; return s_notify_fail ? -1 : 0; }
 int companion_ble_start(void) { s_ble_starts++; return 0; }
 void companion_ble_set_pairing_cb(companion_pairing_cb_t cb) { (void)cb; }
-int companion_ble_clear_bond(void) { return 0; }
+int companion_ble_clear_bond(void) { s_clear_calls++; return s_clear_fail ? -1 : 0; }
 int companion_wake_word_start(companion_wake_cb_t cb) { (void)cb; return 0; }
 const char *companion_wake_word_backend_name(void) { return "null"; }
 void companion_downlink_init(void) {}
-void companion_downlink_reset(void) {}
+void companion_downlink_reset(void) { s_downlink_resets++; }
 
 /* ---- force cp_chunker_init failure ---- */
 static int s_force_chunker_fail;
@@ -109,6 +113,8 @@ static int boot_failure(const char *scenario)
     else if (!strcmp(scenario, "read-epoch")) s_epoch_read_error = ESP_FAIL;
     else if (!strcmp(scenario, "write-epoch")) s_epoch_write_error = ESP_FAIL;
     else if (!strcmp(scenario, "commit")) s_commit_error = ESP_FAIL;
+    else if (!strcmp(scenario, "pending")) { s_pending_read_error = ESP_OK; s_pending_value = 1; }
+    else if (!strcmp(scenario, "read-pending")) s_pending_read_error = ESP_FAIL;
     else return 2;
     app_main();
     CHECK(s_erase_calls == 0);
@@ -122,6 +128,54 @@ static int boot_failure(const char *scenario)
     }
     printf("%s: boot %s: %d checks, %d failures\n",
            g_failures ? "FAILED" : "PASSED", scenario, g_checks, g_failures);
+    return g_failures ? 1 : 0;
+}
+static int pair_test(const char *scenario)
+{
+    s_existing_id = true;
+    s_id_read_error = ESP_OK;
+    s_epoch_read_error = ESP_OK;
+    app_main();
+    CHECK(s_ble_starts == 1);
+    CHECK(companion_watch_send(CP_ACTION_TAP, NULL, 0));
+    bool success = !strcmp(scenario, "pair-ok");
+    bool clear_failure = !strcmp(scenario, "pair-clear-fail");
+    if (!strcmp(scenario, "pair-epoch")) s_epoch_write_error = ESP_FAIL;
+    else if (!strcmp(scenario, "pair-id")) s_id_write_error = ESP_FAIL;
+    else if (!strcmp(scenario, "pair-commit")) s_commit_fail_at = s_commit_calls + 2;
+    else if (!strcmp(scenario, "pair-marker-clear")) s_fail_marker_clear = true;
+    else if (clear_failure) s_clear_fail = 1;
+    else if (!success) return 2;
+    if (clear_failure) {
+        CHECK(companion_watch_clear_bond() != 0);
+        CHECK(s_clear_calls == 1);
+        CHECK(s_id_writes == 0);
+        CHECK(s_epoch_writes == 1);
+    } else companion_watch_on_new_pairing();
+    char id[CP_MAX_DEVICE_ID_LEN + 1] = {0};
+    companion_watch_device_id(id);
+    CHECK(s_erase_calls == 0);
+    CHECK(total_held() == 0);
+    CHECK(s_downlink_resets == 1);
+    if (success) {
+        CHECK(s_pending_writes == 2);
+        CHECK(s_pending_value == 0);
+        CHECK(strcmp(id, "existing123") != 0);
+        CHECK(cp_is_valid_device_id(id));
+        CHECK(companion_watch_send(CP_ACTION_TAP, NULL, 0));
+    } else {
+        CHECK(s_pending_writes == (!strcmp(scenario, "pair-marker-clear") ? 2 : 1));
+        CHECK(s_pending_value == 1);
+        CHECK(id[0] == '\0');
+        CHECK(!companion_watch_send(CP_ACTION_TAP, NULL, 0));
+        /* A second callback is not authorization to recover a failed scope. */
+        s_epoch_write_error = s_id_write_error = s_commit_error = ESP_OK;
+        companion_watch_on_new_pairing();
+        CHECK(!companion_watch_send(CP_ACTION_TAP, NULL, 0));
+        CHECK(s_pending_value == 1);
+    }
+    CHECK(total_held() == 0);
+    printf("%s: %s: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", scenario, g_checks, g_failures);
     return g_failures ? 1 : 0;
 }
 int main(int argc, char **argv)
@@ -142,6 +196,7 @@ int main(int argc, char **argv)
         printf("%s: existing identity: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", g_checks, g_failures);
         return g_failures ? 1 : 0;
     }
+    if (argc == 2 && !strncmp(argv[1], "pair-", 5)) return pair_test(argv[1]);
     if (argc == 2) return boot_failure(argv[1]);
     app_main();
     CHECK(s_ble_starts == 1);
