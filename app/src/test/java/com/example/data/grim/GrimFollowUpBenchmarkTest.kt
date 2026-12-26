@@ -135,6 +135,7 @@ class GrimFollowUpBenchmarkTest {
         assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
         runBlocking {
             val sentence = "Check comparable sales before choosing a bid. "
+            val selected = System.getenv("GRIM_SPACING_CASE")
             val checklist = (1..60).joinToString("\r\n\r\n") {
                 "Item $it: check condition.\n  - Record the price and date.\n  - Allow for fees and shipping."
             }
@@ -157,14 +158,31 @@ class GrimFollowUpBenchmarkTest {
                     "sections" to "Condition\u2028  Minor wear.\u2029\tEstimate\u2028  Compare recent sales.".repeat(100),
                     "dimensions" to "Width 30\u2009cm. Height 45\u2009cm. Allow for packing.".repeat(110),
                     "lateFallback" to (plain.take(length - 10) + "\t\u202f\u3000end"),
-                    "denseCjk" to "東京市場価格表".repeat(660)
+                    "denseCjk" to "東京市場価格表".repeat(660),
+                    "nativeCjk" to "東京市場価格表".repeat(660),
+                    "sharedStart" to plain,
+                    "varied" to plain
                 )
+                require(selected == null || selected in inputs) { "Unknown GRIM_SPACING_CASE" }
                 // Long fixtures can still be compiling at the shorter warmup.
-                val warmup = if (length == 4600) 1000 else 250
+                val warmup = when {
+                    length != 4600 -> 250
+                    selected != null -> 5000
+                    else -> 1000
+                }
                 for ((kind, text) in inputs) {
+                    if (selected != null && selected != kind) continue
                     // Bound all forms to the same prose limit before adding labels.
                     val body = text.take(length + 5)
-                    fun answer(id: Int) = "Lot $id. $body."
+                    fun answer(id: Int) = when (kind) {
+                        "nativeCjk" -> "$body。番号$id."
+                        "sharedStart" -> "$body. Lot $id."
+                        "varied" -> {
+                            val action = listOf("Inspect", "Weigh", "Find", "Check", "Record", "Allow", "Compare", "Verify")
+                            "${action[id]} the item. $body."
+                        }
+                        else -> "Lot $id. $body."
+                    }
                     val question = " What is the fee?"
                     val history = List(6) { GrimExchange("Task $it", answer(it) + question) }
                     val first = answer(6) + question

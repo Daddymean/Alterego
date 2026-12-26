@@ -114,6 +114,36 @@ class GrimEchoPolicyTest {
         assertFalse(GrimResponsePolicy(listOf("A\u200bB")).echoes("A B"))
     }
 
+    @Test fun laterChecksStillSeeSkippedHistoryAndOriginalSnapshot() {
+        val earlier = mutableListOf("Check price.", "Weigh the item.", "Record fees.")
+        val policy = GrimResponsePolicy(earlier)
+        earlier.clear()
+        assertFalse(policy.echoes("Compare prices."))
+        assertTrue(policy.echoes("record FEES."))
+        assertTrue(policy.echoes("  weigh\t the item."))
+        assertFalse(policy.echoes("Check prices."))
+        assertTrue(policy.echoes("CHECK PRICE."))
+    }
+
+    @Test fun openingFilterDefersToFullNormalizationWhenAlignmentOrCaseCanChange() {
+        val whitespace = Regex("""\s+""")
+        fun key(s: String) = s.trim().replace(whitespace, " ").lowercase(Locale.ROOT)
+        val prefix = "same opening ".repeat(4)
+        val pairs = listOf(
+            "LOT  7" to "lot 7", " lot 7" to "lot 7 ", "A\tB" to "a b",
+            "I\u0307tem" to "İtem", "Kettle" to "Kettle", "ΟΣ" to "ος",
+            "LOT 7" to "lot 8", "A@B" to "a`b", "Lot 7" to "Lot 70",
+            "東京 7" to "東京 8", "Sell." to "Do not sell.", "  " to "\t"
+        )
+        for ((a, b) in pairs) for (start in listOf("", "A ", prefix)) {
+            val left = start + a
+            val right = start + b
+            val expected = key(left).isNotEmpty() && key(left) == key(right)
+            assertEquals(expected, GrimResponsePolicy(listOf(left)).echoes(right))
+            assertEquals(expected, GrimResponsePolicy(listOf(right)).echoes(left))
+        }
+    }
+
     @Test fun mixedScriptLabelsCollapseAsciiRunsWithoutChangingMeaning() {
         val policy = GrimResponsePolicy(listOf("CAFÉ\t  東京  １２３\r\nΟΣ"))
         assertTrue(policy.echoes("café 東京 １２３ ος"))
