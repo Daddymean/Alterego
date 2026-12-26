@@ -113,8 +113,16 @@ cd firmware/watch-esp32s3
 . $IDF_PATH/export.sh
 idf.py set-target esp32s3
 idf.py build
-idf.py -p /dev/ttyACM0 flash monitor
+# Physical flash is a separate, explicitly approved bench step.
+# Do not flash a merged/factory image or erase the existing watch.
 ```
+
+A boot NVS initialization/open/read/write/commit failure now stops the companion
+before BLE starts; it never erases the shared NVS partition or replaces an unreadable
+stored identity. A valid existing device identity is retained. This is a boot-only
+guard, not proof of safe partition replacement, pairing-time persistence, or live
+hardware migration. Check the exact flash map and preserve the existing board data
+before any hardware test.
 
 ## Host tests
 
