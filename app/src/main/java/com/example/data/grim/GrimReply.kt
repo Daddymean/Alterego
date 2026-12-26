@@ -132,7 +132,23 @@ internal class GrimResponsePolicy(earlier: List<String>) {
     }
 
     // This snapshot belongs only to the current follow-up and its optional repair.
-    private val previous = earlier.map(::normalized)
+    private val previous = earlier.toList()
+    private val keys = arrayOfNulls<String>(previous.size)
+
+    // A mismatch between printable ASCII non-spaces survives trimming,
+    // whitespace collapse and ROOT lowercasing. Stop at any uncertainty.
+    // Bound the extra scan for copies and long shared openings.
+    private fun distinctOpening(a: String, b: String): Boolean {
+        for (i in 0 until minOf(a.length, b.length, 32)) {
+            val x = a[i]
+            val y = b[i]
+            if (x !in ' '..'~' || y !in ' '..'~') return false
+            if (x == y) continue
+            if (x == ' ' || y == ' ') return false
+            if (x.lowercaseChar() != y.lowercaseChar()) return true
+        }
+        return false
+    }
 
     private inline fun forEachSpaceRun(text: String, visit: (Int, Int) -> Unit) {
         var start = -1
@@ -181,8 +197,18 @@ internal class GrimResponsePolicy(earlier: List<String>) {
     }
 
     fun echoes(answer: String): Boolean {
-        val current = normalized(answer)
-        return current.isNotEmpty() && current in previous
+        var current: String? = null
+        for (i in previous.indices) {
+            val prior = previous[i]
+            if (distinctOpening(answer, prior)) continue
+            if (current == null) {
+                current = normalized(answer)
+                if (current.isEmpty()) return false
+            }
+            val key = keys[i] ?: normalized(prior).also { keys[i] = it }
+            if (current == key) return true
+        }
+        return false
     }
 }
 
