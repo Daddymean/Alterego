@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Mirror Persona</string>
+    <string name="app_name">Grim Lab (seed)</string>
     <string name="overlay_launch_label">Float %1$s Over Other Apps</string>
     <string name="overlay_active_label">%1$s Is Onscreen • Hide</string>
     <string name="overlay_topbar_cd_show">Show floating onscreen persona</string>

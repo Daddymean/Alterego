@@ -14,11 +14,11 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.mirrorpersona.zkvypw"
+    applicationId = "com.aistudio.mirrorpersona.zkvypw.grimlab20261226"
     minSdk = 24
     targetSdk = 36
     versionCode = 1
-    versionName = "1.0"
+    versionName = "1.0-lab-seed"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
