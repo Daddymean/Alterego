@@ -57,14 +57,18 @@ void vTaskDelete(void *t) { (void)t; }
 const char *esp_err_to_name(esp_err_t e) { (void)e; return "stub"; }
 int64_t esp_timer_get_time(void) { return 1000000; }
 uint32_t esp_random(void) { return 7; }
-esp_err_t nvs_flash_init(void) { return ESP_OK; }
-esp_err_t nvs_flash_erase(void) { return ESP_OK; }
-esp_err_t nvs_open(const char *ns, int m, nvs_handle_t *h) { (void)ns; (void)m; *h = 1; return ESP_OK; }
-esp_err_t nvs_get_str(nvs_handle_t h, const char *k, char *o, size_t *l) { (void)h; (void)k; (void)o; (void)l; return ESP_ERR_NVS_NOT_FOUND; }
-esp_err_t nvs_set_str(nvs_handle_t h, const char *k, const char *v) { (void)h; (void)k; (void)v; return ESP_OK; }
-esp_err_t nvs_get_u32(nvs_handle_t h, const char *k, uint32_t *o) { (void)h; (void)k; (void)o; return ESP_ERR_NVS_NOT_FOUND; }
-esp_err_t nvs_set_u32(nvs_handle_t h, const char *k, uint32_t v) { (void)h; (void)k; (void)v; return ESP_OK; }
-esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
+static esp_err_t s_init_error, s_open_error, s_id_read_error = ESP_ERR_NVS_NOT_FOUND;
+static esp_err_t s_epoch_read_error = ESP_ERR_NVS_NOT_FOUND, s_id_write_error, s_epoch_write_error, s_commit_error;
+static bool s_existing_id;
+static int s_init_calls, s_erase_calls, s_id_writes, s_epoch_writes, s_ble_starts;
+esp_err_t nvs_flash_init(void) { return ++s_init_calls == 1 ? s_init_error : ESP_OK; }
+esp_err_t nvs_flash_erase(void) { s_erase_calls++; return ESP_OK; }
+esp_err_t nvs_open(const char *ns, int m, nvs_handle_t *h) { (void)ns; (void)m; *h = 1; return s_open_error; }
+esp_err_t nvs_get_str(nvs_handle_t h, const char *k, char *o, size_t *l) { (void)h; (void)k; (void)l; if (s_id_read_error == ESP_OK) strcpy(o, s_existing_id ? "existing123" : "invalid!"); return s_id_read_error; }
+esp_err_t nvs_set_str(nvs_handle_t h, const char *k, const char *v) { (void)h; (void)k; (void)v; s_id_writes++; return s_id_write_error; }
+esp_err_t nvs_get_u32(nvs_handle_t h, const char *k, uint32_t *o) { (void)h; (void)k; if (s_epoch_read_error == ESP_OK) *o = 7; return s_epoch_read_error; }
+esp_err_t nvs_set_u32(nvs_handle_t h, const char *k, uint32_t v) { (void)h; (void)k; (void)v; s_epoch_writes++; return s_epoch_write_error; }
+esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return s_commit_error; }
 esp_err_t gpio_config(const gpio_config_t *c) { (void)c; return ESP_OK; }
 int gpio_get_level(int p) { (void)p; return 1; }
 
@@ -74,7 +78,7 @@ static int s_notify_fail;
 bool companion_ble_link_ready(void) { return s_link_ready; }
 uint16_t companion_ble_link_mtu(void) { return 247; }
 int companion_ble_notify(const uint8_t *p, uint16_t l) { (void)p; (void)l; return s_notify_fail ? -1 : 0; }
-int companion_ble_start(void) { return 0; }
+int companion_ble_start(void) { s_ble_starts++; return 0; }
 void companion_ble_set_pairing_cb(companion_pairing_cb_t cb) { (void)cb; }
 int companion_ble_clear_bond(void) { return 0; }
 int companion_wake_word_start(companion_wake_cb_t cb) { (void)cb; return 0; }
@@ -93,9 +97,55 @@ cp_status_t __wrap_cp_chunker_init(cp_chunker_t *c, const uint8_t *p, size_t n, 
 
 void app_main(void);
 
-int main(void)
+static int boot_failure(const char *scenario)
 {
+    if (!strcmp(scenario, "full")) s_init_error = ESP_ERR_NVS_NO_FREE_PAGES;
+    else if (!strcmp(scenario, "new-version")) s_init_error = ESP_ERR_NVS_NEW_VERSION_FOUND;
+    else if (!strcmp(scenario, "init")) s_init_error = ESP_FAIL;
+    else if (!strcmp(scenario, "open")) s_open_error = ESP_FAIL;
+    else if (!strcmp(scenario, "read-id")) s_id_read_error = ESP_FAIL;
+    else if (!strcmp(scenario, "invalid-id")) s_id_read_error = ESP_OK;
+    else if (!strcmp(scenario, "write-id")) s_id_write_error = ESP_FAIL;
+    else if (!strcmp(scenario, "read-epoch")) s_epoch_read_error = ESP_FAIL;
+    else if (!strcmp(scenario, "write-epoch")) s_epoch_write_error = ESP_FAIL;
+    else if (!strcmp(scenario, "commit")) s_commit_error = ESP_FAIL;
+    else return 2;
     app_main();
+    CHECK(s_erase_calls == 0);
+    CHECK(s_ble_starts == 0);
+    CHECK(s_mutex_count == 0);
+    CHECK(s_init_calls == 1);
+    if (!strcmp(scenario, "read-id") || !strcmp(scenario, "invalid-id") ||
+        !strcmp(scenario, "read-epoch")) {
+        CHECK(s_id_writes == 0);
+        CHECK(s_epoch_writes == 0);
+    }
+    printf("%s: boot %s: %d checks, %d failures\n",
+           g_failures ? "FAILED" : "PASSED", scenario, g_checks, g_failures);
+    return g_failures ? 1 : 0;
+}
+int main(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "existing")) {
+        s_existing_id = true;
+        s_id_read_error = ESP_OK;
+        s_epoch_read_error = ESP_OK;
+        app_main();
+        char id[CP_MAX_DEVICE_ID_LEN + 1];
+        companion_watch_device_id(id);
+        CHECK(!strcmp(id, "existing123"));
+        CHECK(s_id_writes == 0);
+        CHECK(s_epoch_writes == 1);
+        CHECK(s_erase_calls == 0);
+        CHECK(s_ble_starts == 1);
+        CHECK(companion_watch_send(CP_ACTION_TAP, "reply", 0));
+        printf("%s: existing identity: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", g_checks, g_failures);
+        return g_failures ? 1 : 0;
+    }
+    if (argc == 2) return boot_failure(argv[1]);
+    app_main();
+    CHECK(s_ble_starts == 1);
+    CHECK(s_erase_calls == 0);
     CHECK(s_mutex_count >= 1);
 
     /* Normal send succeeds and leaves no mutex held. */

@@ -36,6 +36,9 @@ cc="${CC:-gcc}"
   "$here/../components/companion_protocol/companion_downlink.c" \
   -Wl,--wrap=cp_chunker_init -o "$build/test_main_host"
 "$build/test_main_host"
+for scenario in full new-version init open read-id invalid-id write-id read-epoch write-epoch commit existing; do
+  "$build/test_main_host" "$scenario"
+done
 "$build/test_companion_protocol"
 
 src="$root/app/src/main/java/com/example/data/companion"
