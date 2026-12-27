@@ -1,0 +1,20 @@
+name: GHOST read-only metadata HOLD verification
+on:
+  push:
+    branches: ['frank/ghost-usb-metadata-hold']
+    paths:
+      - 'firmware/watch-usb-preflight/**'
+      - '.github/workflows/watch-usb-metadata-hold.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Pure metadata tests, no USB
+        working-directory: firmware/watch-usb-preflight
+        run: python3 -m unittest -v
