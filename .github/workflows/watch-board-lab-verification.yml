@@ -2,6 +2,8 @@ name: Waveshare board lab HOLD verification
 on:
   push:
     branches: ['frank/ghost-board-lab-hold']
+  pull_request:
+    branches: [main]
     paths:
       - 'firmware/watch-board-lab/**'
       - '.github/workflows/watch-board-lab-verification.yml'
