@@ -13,7 +13,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
-    sourceSets.getByName("main").java.srcDir("../app/src/main/java/com/example/data/companion")
+    sourceSets.getByName("main").kotlin.srcDir("../app/src/main/java/com/example/data/companion")
 }
 dependencies {
     implementation(libs.androidx.core.ktx)
