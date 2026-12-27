@@ -148,6 +148,8 @@ typedef struct {
     /** Optional local haptic cue. May be NULL (stub). */
     void (*haptic)(void *ctx, cp_down_type_t cause);
     void *ctx;
+    /** Clear prior visible reply and turn state when a newer phone epoch is accepted. */
+    void (*reset_epoch)(void *ctx);
 } cp_down_sink_t;
 
 typedef struct {

@@ -35,6 +35,10 @@ static uint16_t s_screen_text_len;
 static uint32_t s_screen_turn;
 static bool s_screen_has_reply;
 static uint32_t s_haptic_cues;
+static bool s_lab_armed, s_lab_ok;
+static uint32_t s_lab_turn;
+static void clear_lab_locked(void) { s_lab_armed=false; s_lab_ok=false; s_lab_turn=0; }
+
 
 static void sink_set_state(void *ctx, cp_phone_state_t state)
 {
@@ -45,11 +49,19 @@ static void sink_set_state(void *ctx, cp_phone_state_t state)
 static void sink_show_reply(void *ctx, uint32_t turn, const char *text, uint16_t len, bool final)
 {
     (void)ctx;
-    (void)final;
+    if (s_lab_armed && turn == s_lab_turn && final) {
+        s_lab_ok = len == 6 && memcmp(text, "LAB OK", 6) == 0;
+    }
+#if defined(CONFIG_COMPANION_BOARD_LAB) && CONFIG_COMPANION_BOARD_LAB
+    /* The lab retains only the comparison result; no arbitrary reply bytes. */
+    memset(s_screen_text, 0, sizeof(s_screen_text));
+    s_screen_text_len = 0;
+#else
     if (len > CP_DOWN_MAX_TEXT_BYTES) len = CP_DOWN_MAX_TEXT_BYTES;
     memcpy(s_screen_text, text, len);
     s_screen_text[len] = '\0';
     s_screen_text_len = len;
+#endif
     s_screen_turn = turn;
     s_screen_has_reply = true;
 }
@@ -57,6 +69,7 @@ static void sink_show_reply(void *ctx, uint32_t turn, const char *text, uint16_t
 static void sink_supersede(void *ctx, uint32_t turn)
 {
     (void)ctx;
+    if (s_lab_armed && s_lab_turn <= turn) clear_lab_locked();
     if (s_screen_has_reply && s_screen_turn <= turn) {
         memset(s_screen_text, 0, sizeof(s_screen_text));
         s_screen_text_len = 0;
@@ -73,21 +86,29 @@ static void sink_haptic(void *ctx, cp_down_type_t cause)
     s_haptic_cues++;
 }
 
+static void sink_reset_epoch(void *ctx)
+{
+    (void)ctx;
+    clear_lab_locked();
+    memset(s_screen_text, 0, sizeof(s_screen_text));
+    s_screen_text_len = 0;
+    s_screen_has_reply = false;
+    s_screen_turn = 0;
+    s_screen_state = CP_PHONE_IDLE;
+}
+
 static const cp_down_sink_t s_sink = {
     .set_state = sink_set_state,
     .show_reply = sink_show_reply,
     .supersede = sink_supersede,
     .haptic = sink_haptic,
     .ctx = NULL,
+    .reset_epoch = sink_reset_epoch,
 };
 
 static void clear_screen_locked(void)
 {
-    memset(s_screen_text, 0, sizeof(s_screen_text));
-    s_screen_text_len = 0;
-    s_screen_has_reply = false;
-    s_screen_turn = 0;
-    s_screen_state = CP_PHONE_IDLE;
+    sink_reset_epoch(NULL);
     cp_watch_status_init(&s_status);
 }
 
@@ -141,4 +162,33 @@ bool companion_downlink_on_write(const uint8_t *packet, size_t len, bool link_se
         ESP_LOGD(TAG, "phone message dropped (decision %d, decode %d)", (int)d, (int)ds);
     }
     return true;
+}
+
+/* Lock order: downlink -> send; a response cannot race ahead of arming its
+ * exact emitted TAP sequence. No private payload is sent to the renderer. */
+bool companion_downlink_lab_tap(void)
+{
+    if (s_lock == NULL) return false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    clear_lab_locked();
+    uint32_t seq;
+    bool sent = companion_watch_send_lab_tap(&seq);
+    if (sent) { s_lab_turn = seq; s_lab_armed = true; }
+    xSemaphoreGive(s_lock);
+    return sent;
+}
+bool companion_downlink_lab_render(bool (*render)(companion_lab_view_t view, void *ctx), void *ctx)
+{
+    if (s_lock == NULL || render == NULL) return false;
+    bool linked = companion_ble_link_ready();
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    char dev[CP_MAX_DEVICE_ID_LEN + 1];
+    companion_watch_device_id(dev);
+    companion_lab_view_t view = COMPANION_LAB_OFFLINE;
+    if (dev[0] != '\0' && linked) {
+        view = s_lab_ok ? COMPANION_LAB_OK : s_lab_armed ? COMPANION_LAB_WAIT : COMPANION_LAB_TAP;
+    } else clear_lab_locked();
+    bool ok = render(view, ctx);
+    xSemaphoreGive(s_lock);
+    return ok;
 }

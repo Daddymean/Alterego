@@ -260,6 +260,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         }
         s_subscribed = s_secure && s_notify_requested;
         if (!s_secure) {
+            companion_downlink_reset();
             s_notify_requested = false;
         }
         ESP_LOGI(TAG, "encryption change: secure=%d", (int)s_secure);

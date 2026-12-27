@@ -47,6 +47,10 @@ done
   "$here/../components/companion_protocol/companion_protocol.c" \
   "$here/../components/companion_protocol/companion_downlink.c" \
   -Wl,--wrap=cp_down_on_write -o "$build/test_downlink_scope"
+"$cc" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -I "$here/../main" -I "$here/../components/companion_protocol/include" \
+  "$here/test_board_lab_model.c" "$here/../main/board_lab_model.c" -o "$build/test_board_lab_model"
+"$build/test_board_lab_model"
 "$build/test_downlink_scope"
 "$build/test_companion_protocol"
 

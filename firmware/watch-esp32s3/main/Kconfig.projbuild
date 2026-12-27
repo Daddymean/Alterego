@@ -1,5 +1,13 @@
 menu "Companion watch"
 
+config COMPANION_BOARD_LAB
+    bool "Synthetic Waveshare board lab"
+    default n
+    help
+        Enable a fixed synthetic status display and touch TAP target.
+        No dynamic UI, raw text display, wake word or automatic bond clear.
+
+
 choice COMPANION_WAKE_WORD_BACKEND
     prompt "Wake-word backend"
     default COMPANION_WAKE_WORD_NONE

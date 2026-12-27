@@ -1,3 +1,9 @@
-idf_component_register(SRCS "main.c" "ble_gatt_server.c" "wake_word_engine.c" "companion_downlink_app.c"
-                       INCLUDE_DIRS "."
-                       REQUIRES companion_protocol bt nvs_flash esp_timer esp_driver_gpio)
+set(sources "main.c" "ble_gatt_server.c" "wake_word_engine.c" "companion_downlink_app.c")
+set(includes ".")
+set(requirements companion_protocol bt nvs_flash esp_timer esp_driver_gpio)
+if(CONFIG_COMPANION_BOARD_LAB)
+    list(APPEND sources "board_lab.c" "board_lab_model.c" "../../watch-board-lab/main/lab_model.c")
+    list(APPEND includes "../../watch-board-lab/main")
+    list(APPEND requirements esp_lcd esp_driver_spi esp_driver_i2c esp_system)
+endif()
+idf_component_register(SRCS ${sources} INCLUDE_DIRS ${includes} REQUIRES ${requirements})

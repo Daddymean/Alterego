@@ -29,6 +29,18 @@ typedef enum {
  * Returns false if the event could not be encoded or the link is not ready.
  */
 bool companion_watch_send(cp_action_type_t type, const char *tap_target, uint32_t acked_seq);
+/** Lab only: return the exact emitted TAP seq, never an inferred counter. */
+bool companion_watch_send_lab_tap(uint32_t *seq);
+
+typedef enum {
+    COMPANION_LAB_OFFLINE, COMPANION_LAB_TAP, COMPANION_LAB_WAIT, COMPANION_LAB_OK
+} companion_lab_view_t;
+/** Controller runs only on the board task. Render callback is bounded and must
+ * not call into companion code; serialization prevents repaint after reset. */
+bool companion_downlink_lab_tap(void);
+bool companion_downlink_lab_render(bool (*render)(companion_lab_view_t view, void *ctx), void *ctx);
+int companion_board_lab_start(void);
+
 
 /* ---- BLE GATT peripheral (ble_gatt_server.c) ---- */
 int companion_ble_start(void);

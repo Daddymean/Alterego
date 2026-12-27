@@ -773,11 +773,24 @@ cp_down_decision_t cp_down_on_write(cp_rx_assembler_t *a, cp_down_rx_state_t *rx
         if (st) st->dropped++;
         return CP_DOWN_DROP_FRAME;
     }
+    bool newer_epoch = rx->have_epoch && m.epoch > rx->epoch;
     cp_down_decision_t d =
         cp_down_rx_check(rx, &m, watch_device_id, link_secured, received, now_mono_ms, watch_wall_ms);
     if (d != CP_DOWN_ACCEPT) {
         if (st) st->dropped++;
         return d;
+    }
+    if (newer_epoch) {
+        /* A rejected future/wrong-device frame never reaches here. Reset the
+         * reply/supersede watermark before dispatching the first accepted
+         * message of the next phone epoch, retaining diagnostic counters. */
+        if (st) {
+            uint32_t accepted = st->accepted, dropped = st->dropped;
+            cp_watch_status_init(st);
+            st->accepted = accepted;
+            st->dropped = dropped;
+        }
+        if (sink && sink->reset_epoch) sink->reset_epoch(sink->ctx);
     }
     if (st) dispatch(st, sink, &m);
     return CP_DOWN_ACCEPT;
