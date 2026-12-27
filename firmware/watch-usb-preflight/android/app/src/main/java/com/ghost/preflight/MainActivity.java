@@ -8,7 +8,6 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
-import android.os.Build;
 import android.os.Bundle;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -28,8 +27,7 @@ public final class MainActivity extends Activity {
     private final AtomicBoolean cancel=new AtomicBoolean();
     private final BroadcastReceiver receiver=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent intent){
-            UsbDevice d=Build.VERSION.SDK_INT>=33?intent.getParcelableExtra(UsbManager.EXTRA_DEVICE,UsbDevice.class)
-                :intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+            UsbDevice d=intent.getParcelableExtra(UsbManager.EXTRA_DEVICE,UsbDevice.class);
             if(PERMISSION.equals(intent.getAction())){
                 if(requested==null)return;
                 if(!UsbRomReader.sameAttachment(requested,d)){requested=null; read.setEnabled(!running); status.setText("HOLD: permission result did not identify the selected attachment."); return;}
@@ -54,8 +52,7 @@ public final class MainActivity extends Activity {
         manager=(UsbManager)getSystemService(USB_SERVICE);
         IntentFilter f=new IntentFilter(PERMISSION);
         f.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
-        if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,f,Context.RECEIVER_NOT_EXPORTED);
-        else registerReceiver(receiver,f);
+        registerReceiver(receiver,f,Context.RECEIVER_NOT_EXPORTED);
         LinearLayout box=new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
         int pad=(int)(24*getResources().getDisplayMetrics().density);
         box.setPadding(pad,pad,pad,pad);

@@ -1,6 +1,6 @@
 # GHOST ROM Metadata Lab — HOLD
 
-Separate no-dependency Android app, ID `com.ghost.preflight.romlab20261227`.
+Separate no-dependency Android 13+ (API 33+) app, ID `com.ghost.preflight.romlab20261227`.
 No INTERNET/storage permissions, app backup disabled; no real chat, journal or
 existing Grim data. Only one explicit user-selected USB device, matching native
 USB Serial/JTAG descriptors exactly. No auto reset, reconnect or fallback.
