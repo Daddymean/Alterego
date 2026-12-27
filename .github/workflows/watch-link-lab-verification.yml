@@ -2,6 +2,8 @@ name: GHOST P0 firmware HOLD
 on:
   push:
     branches: ['frank/ghost-link-fw-hold']
+  pull_request:
+    branches: [main]
     paths:
       - 'firmware/watch-esp32s3/**'
       - 'firmware/watch-board-lab/**'
