@@ -1,0 +1,19 @@
+name: GHOST recovery evidence HOLD
+on:
+  push:
+    branches: ['frank/ghost-backup-evidence-hold']
+    paths:
+      - 'firmware/watch-usb-preflight/**'
+      - '.github/workflows/backup-evidence-verification.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Synthetic evidence rules only (no USB or hardware)
+        working-directory: firmware/watch-usb-preflight
+        run: python3 -m unittest -v
