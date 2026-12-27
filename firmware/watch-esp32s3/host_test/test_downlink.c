@@ -30,7 +30,19 @@ static void on_reply(void *c, uint32_t turn, const char *t, uint16_t len, bool f
 { (void)c; s_replies++; s_last_turn = turn; memcpy(s_last_text, t, len); s_last_text[len] = 0; s_last_final = f; }
 static void on_super(void *c, uint32_t turn) { (void)c; (void)turn; s_supers++; }
 static void on_haptic(void *c, cp_down_type_t k) { (void)c; (void)k; s_haptics++; }
-static const cp_down_sink_t sink = {on_state, on_reply, on_super, on_haptic, NULL};
+static int epoch_resets;
+static void on_epoch_reset(void *ctx) {
+    (void)ctx;
+    epoch_resets++;
+    memset(s_last_text, 0, sizeof(s_last_text));
+    s_last_turn = 0;
+    s_last_final = false;
+    s_last_state = CP_PHONE_IDLE;
+}
+static const cp_down_sink_t sink = {
+    .set_state = on_state, .show_reply = on_reply, .supersede = on_super,
+    .haptic = on_haptic, .ctx = NULL, .reset_epoch = on_epoch_reset,
+};
 
 static size_t frame(uint8_t *out, uint8_t id, uint8_t idx, uint8_t total, const uint8_t *d, size_t n)
 {
@@ -181,12 +193,23 @@ static void test_rx(void)
     /* malformed */
     CHECK(send_json(&a, &rx, &st, "{\"v\":1,\"dev\":", true, 1072, 0, 12) == CP_DOWN_DROP_FRAME);
     /* old epoch */
+    int resets_before = epoch_resets;
+    uint32_t accepted_before = st.accepted;
     CHECK(send_json(&a, &rx, &st, "{\"v\":1,\"dev\":\"watch-01\",\"ep\":5,\"seq\":1,\"ts\":0,\"ttl_ms\":5000,\"type\":\"state\",\"body\":{\"state\":\"ready\"}}", true, 1080, 0, 13) == CP_DOWN_ACCEPT);
     CHECK(send_json(&a, &rx, &st, "{\"v\":1,\"dev\":\"watch-01\",\"ep\":4,\"seq\":99,\"ts\":0,\"ttl_ms\":5000,\"type\":\"state\",\"body\":{\"state\":\"idle\"}}", true, 1081, 0, 14) == CP_DOWN_DROP_OLD_EPOCH);
+    CHECK(!st.has_reply && !st.has_superseded);
+    CHECK(epoch_resets == resets_before + 1 && s_last_text[0] == 0);
+    CHECK(st.accepted == accepted_before + 1);
+    CHECK(st.state == CP_PHONE_READY);
+    CHECK(send_json(&a, &rx, &st, "{\"v\":1,\"dev\":\"watch-01\",\"ep\":5,\"seq\":2,\"ts\":0,\"ttl_ms\":5000,\"type\":\"reply\",\"body\":{\"turn\":1,\"text\":\"LAB OK\",\"final\":true}}", true, 1081, 0, 35) == CP_DOWN_ACCEPT);
+    CHECK(st.has_reply && st.reply_turn == 1 && st.reply_final);
+    CHECK(strcmp(s_last_text, "LAB OK") == 0);
+    /* Fresh epoch for existing future-skew case. */
+    CHECK(send_json(&a, &rx, &st, "{\"v\":1,\"dev\":\"watch-01\",\"ep\":6,\"seq\":1,\"ts\":0,\"ttl_ms\":5000,\"type\":\"state\",\"body\":{\"state\":\"idle\"}}", true, 1081, 0, 36) == CP_DOWN_ACCEPT);
     /* future skew only when clock set */
-    CHECK(send_json(&a, &rx, &st, "{\"v\":1,\"dev\":\"watch-01\",\"ep\":5,\"seq\":2,\"ts\":100000,\"ttl_ms\":5000,\"type\":\"state\",\"body\":{\"state\":\"idle\"}}", true, 1082, 0, 15) == CP_DOWN_ACCEPT);
-    CHECK(send_json(&a, &rx, &st, "{\"v\":1,\"dev\":\"watch-01\",\"ep\":5,\"seq\":3,\"ts\":100000,\"ttl_ms\":5000,\"type\":\"state\",\"body\":{\"state\":\"idle\"}}", true, 1083, 90000, 16) == CP_DOWN_DROP_FUTURE);
-    CHECK(send_json(&a, &rx, &st, "{\"v\":1,\"dev\":\"watch-01\",\"ep\":5,\"seq\":3,\"ts\":92000,\"ttl_ms\":5000,\"type\":\"state\",\"body\":{\"state\":\"idle\"}}", true, 1084, 90000, 17) == CP_DOWN_ACCEPT);
+    CHECK(send_json(&a, &rx, &st, "{\"v\":1,\"dev\":\"watch-01\",\"ep\":6,\"seq\":2,\"ts\":100000,\"ttl_ms\":5000,\"type\":\"state\",\"body\":{\"state\":\"idle\"}}", true, 1082, 0, 15) == CP_DOWN_ACCEPT);
+    CHECK(send_json(&a, &rx, &st, "{\"v\":1,\"dev\":\"watch-01\",\"ep\":6,\"seq\":3,\"ts\":100000,\"ttl_ms\":5000,\"type\":\"state\",\"body\":{\"state\":\"idle\"}}", true, 1083, 90000, 16) == CP_DOWN_DROP_FUTURE);
+    CHECK(send_json(&a, &rx, &st, "{\"v\":1,\"dev\":\"watch-01\",\"ep\":6,\"seq\":3,\"ts\":92000,\"ttl_ms\":5000,\"type\":\"state\",\"body\":{\"state\":\"idle\"}}", true, 1084, 90000, 17) == CP_DOWN_ACCEPT);
 
     /* oversized write packet */
     uint8_t big[CP_MAX_PACKET_BYTES + 8];
@@ -202,7 +225,7 @@ static void test_rx(void)
     CHECK(cp_down_on_write(&a, &rx, &st, &sink, pkt, 4, "watch-01", true, 1091, 0, &ds, &done) == CP_DOWN_DROP_FRAME);
 
     /* multi-chunk reassembly at MTU 23 (16 data bytes) */
-    const char *rep = "{\"v\":1,\"dev\":\"watch-01\",\"ep\":6,\"seq\":1,\"ts\":0,\"ttl_ms\":5000,\"type\":\"reply\",\"body\":{\"turn\":8,\"text\":\"chunked reply text here\",\"final\":true}}";
+    const char *rep = "{\"v\":1,\"dev\":\"watch-01\",\"ep\":7,\"seq\":1,\"ts\":0,\"ttl_ms\":5000,\"type\":\"reply\",\"body\":{\"turn\":8,\"text\":\"chunked reply text here\",\"final\":true}}";
     size_t rl = strlen(rep);
     size_t off = 0;
     uint8_t total = (uint8_t)((rl + 15) / 16);

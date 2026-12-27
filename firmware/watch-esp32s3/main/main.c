@@ -195,7 +195,7 @@ static int64_t wall_clock_ms(void)
     return ms < 1600000000000LL ? 0 : ms;
 }
 
-bool companion_watch_send(cp_action_type_t type, const char *tap_target, uint32_t acked_seq)
+static bool send_event(cp_action_type_t type, const char *tap_target, uint32_t acked_seq, uint32_t *sent_seq)
 {
     cp_envelope_t env;
     uint8_t json[CP_MAX_ENCODED_ENVELOPE_BYTES];
@@ -253,12 +253,23 @@ bool companion_watch_send(cp_action_type_t type, const char *tap_target, uint32_
     }
 
 out:
+    if (ok && sent_seq != NULL) *sent_seq = env.seq;
     if (s_send_lock != NULL) {
         xSemaphoreGive(s_send_lock);
     }
     return ok;
 }
 
+bool companion_watch_send(cp_action_type_t type, const char *tap_target, uint32_t acked_seq)
+{
+    return send_event(type, tap_target, acked_seq, NULL);
+}
+bool companion_watch_send_lab_tap(uint32_t *seq)
+{
+    return seq != NULL && send_event(CP_ACTION_TAP, "lab", 0, seq);
+}
+
+#if !defined(CONFIG_COMPANION_BOARD_LAB) || !CONFIG_COMPANION_BOARD_LAB
 static void on_wake_word(void)
 {
     companion_input_event_t ev = {.input = COMPANION_INPUT_WAKE_WORD};
@@ -266,6 +277,8 @@ static void on_wake_word(void)
         xQueueSend(s_input_queue, &ev, 0);
     }
 }
+
+#endif
 
 /* Input task: serialises event creation. Touch/button drivers will post here later. */
 static void input_task(void *arg)
@@ -290,6 +303,7 @@ static void input_task(void *arg)
     }
 }
 
+#if !defined(CONFIG_COMPANION_BOARD_LAB) || !CONFIG_COMPANION_BOARD_LAB
 /* Explicit bond clear: hold the BOOT button (GPIO0, active low) for 5 s.
  * This is the only path that deletes the owner's bond. */
 #define CLEAR_BOND_GPIO GPIO_NUM_0
@@ -328,6 +342,8 @@ static void clear_bond_button_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(CLEAR_BOND_POLL_MS));
     }
 }
+
+#endif
 
 void app_main(void)
 {
@@ -395,12 +411,16 @@ void app_main(void)
     if (companion_ble_start() != 0) {
         ESP_LOGE(TAG, "BLE start failed");
     }
+#if defined(CONFIG_COMPANION_BOARD_LAB) && CONFIG_COMPANION_BOARD_LAB
+    if (companion_board_lab_start() != 0) ESP_LOGE(TAG, "board lab task unavailable");
+#else
     if (xTaskCreate(clear_bond_button_task, "companion_clear", 3072, NULL, 3, NULL) != pdPASS) {
         ESP_LOGE(TAG, "bond-clear button task creation failed");
     }
     if (companion_wake_word_start(on_wake_word) != 0) {
         ESP_LOGW(TAG, "wake word backend '%s' unavailable", companion_wake_word_backend_name());
     }
+#endif
 }
 
 void companion_watch_device_id(char out[CP_MAX_DEVICE_ID_LEN + 1])
