@@ -164,6 +164,20 @@ class GrimEchoPolicyTest {
         }
     }
 
+    @Test fun uncasedLettersAndPunctuationPreserveWholeStringComparison() {
+        val whitespace = Regex("""\s+""")
+        fun key(s: String) = s.trim().replace(whitespace, " ").lowercase(Locale.ROOT)
+        val start = "市場の見積もり。".repeat(12)
+        val endings = listOf("東。", "西。", "あ。", "ア。", "É。", "é。", "İ。", "i\u0307。",
+            "a。", "A。", "A  。", "A 。", "ΟΣ。", "ος。", "📦。", "東？", "東！")
+        for (tail in endings) {
+            val policy = GrimResponsePolicy(listOf(start + tail))
+            for (candidate in endings) {
+                assertEquals(key(start + tail) == key(start + candidate), policy.echoes(start + candidate))
+            }
+        }
+    }
+
     @Test fun skippedEndingsRemainAvailableForLaterRepairs() {
         val prefix = "Check completed sales. ".repeat(20)
         val policy = GrimResponsePolicy(listOf(prefix + "Bid 40.", prefix + "Bid 50."))

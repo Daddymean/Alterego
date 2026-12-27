@@ -394,20 +394,27 @@ On `464584a`, the nativeCjk fixture spent 247–305 µs in
 `GrimResponsePolicy.normalized` during a 312–353 µs scripted turn.
 The replies share a Japanese opening but end with distinct ASCII digits.
 The updated policy checks the last 32 characters only if the opening is
-inconclusive. The same conservative rule applies from either direction.
-A difference between aligned printable non-space ASCII characters that
-survives lowercasing rules out equality. Space mismatches, control
-characters and non-ASCII text stop that scan. When neither edge proves a
-difference the full normalization and comparison still run.
+inconclusive. Both scans accept printable ASCII plus Unicode Other Letter (Lo) and
+Other Punctuation (Po). This includes Han, kana and the ideographic full
+stop. A difference between aligned non-space characters that survives
+lowercasing rules out equality. A space mismatch or any unsupported
+character stops that scan. When neither edge proves a difference the
+full normalization and comparison still run.
 
-With the change, this fixture needed no normalized keys and took 35–42 µs
+In the first version, this fixture needed no normalized keys and took 35–42 µs
 in the probe. These are ranges of four host probe medians per revision
 using the December 24 timing method. They do not predict a speedup for all
 Japanese text. The new closing case varies the final English verb,
 middleOnly moves the identifier between identical stretches of prose and
-japaneseEnd changes a non-ASCII character at the end. The last two cases
-still exercise full comparisons. Removing a repeated question also creates
-pairs with different punctuation, which can independently save work.
+japaneseEnd changes a Han character immediately before the full stop.
+When the only difference is in the middle, the full comparison still runs.
+Removing a repeated question also creates pairs with different punctuation,
+which can independently save work.
+
+The ASCII-only version (`a163e9a`) failed the paired gate (p = 0.3125).
+The japaneseEnd control took 578 → 769 µs. That result motivated the
+Lo and Po checks. The same workloads and critical flags apply to the
+revision. Treat the comparison as exploratory because it reuses the suite.
 
 ### Reproduce the comparison
 
