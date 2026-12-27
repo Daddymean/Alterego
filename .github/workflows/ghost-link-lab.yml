@@ -17,7 +17,16 @@ jobs:
           distribution: temurin
           java-version: '21'
       - name: Install pinned Android SDK
-        run: sdkmanager 'platforms;android-36.1' 'platforms;android-36' 'build-tools;36.0.0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk_root"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then sdkmanager="$(command -v sdkmanager)"; fi
+          "$sdkmanager" --sdk_root="$sdk_root" 'platforms;android-36.1' 'platforms;android-36' 'build-tools;36.0.0'
+          test -f "$sdk_root/platforms/android-36.1/android.jar"
+      - uses: gradle/actions/setup-gradle@v4
       - name: Verify isolated module
         run: bash gradlew --no-daemon :ghost-link-lab:testDebugUnitTest :ghost-link-lab:assembleDebug :ghost-link-lab:lintDebug
       - name: Record identity and isolate permissions
