@@ -36,9 +36,18 @@ cc="${CC:-gcc}"
   "$here/../components/companion_protocol/companion_downlink.c" \
   -Wl,--wrap=cp_chunker_init -o "$build/test_main_host"
 "$build/test_main_host"
-for scenario in full new-version init open read-id invalid-id write-id read-epoch write-epoch commit existing; do
+for scenario in full new-version init open read-id invalid-id write-id read-epoch write-epoch commit existing pending read-pending pair-epoch pair-id pair-commit pair-ok pair-clear-fail pair-marker-clear; do
   "$build/test_main_host" "$scenario"
 done
+# Actual downlink glue must not enter the parser while scope identity is held.
+"$cc" -std=gnu11 -Wall -Wextra -Werror -O1 -g \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I "$here/stubs" -I "$here/../main" -I "$here/../components/companion_protocol/include" \
+  "$here/test_downlink_scope.c" "$here/../main/companion_downlink_app.c" \
+  "$here/../components/companion_protocol/companion_protocol.c" \
+  "$here/../components/companion_protocol/companion_downlink.c" \
+  -Wl,--wrap=cp_down_on_write -o "$build/test_downlink_scope"
+"$build/test_downlink_scope"
 "$build/test_companion_protocol"
 
 src="$root/app/src/main/java/com/example/data/companion"

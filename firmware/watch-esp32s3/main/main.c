@@ -33,6 +33,7 @@ static const char *TAG = "companion_main";
 #define NVS_NAMESPACE "companion"
 #define NVS_KEY_EPOCH "epoch"
 #define NVS_KEY_DEVICE "devid"
+#define NVS_KEY_SCOPE_PENDING "scope_pending"
 
 typedef struct {
     companion_input_t input;
@@ -41,6 +42,7 @@ typedef struct {
 static QueueHandle_t s_input_queue;
 static cp_watch_state_t s_state;
 static nvs_handle_t s_nvs;
+static bool s_scope_ready; /* guarded by s_send_lock after boot */
 static SemaphoreHandle_t s_send_lock; /* serialises whole sends: seq, chunking, notify */
 
 /* Generates a pairing-scoped random device id ([A-Za-z0-9], 16 chars), without modulo bias. */
@@ -106,43 +108,80 @@ static bool persist_epoch(uint32_t epoch)
     return true;
 }
 
-/* Section 2: epoch is incremented by the watch on pair or restart. Also rotates the
- * pairing-scoped device id. */
-static void start_new_pairing_scope(const char *why)
+/* Record an interrupted scope transition without erasing NVS. A nonzero or
+ * unreadable marker is a boot hold, not permission to recover automatically. */
+static bool persist_scope_pending(uint32_t pending)
 {
-    char new_id[CP_MAX_DEVICE_ID_LEN + 1];
-    if (s_send_lock != NULL) {
-        xSemaphoreTake(s_send_lock, portMAX_DELAY);
+    esp_err_t err = nvs_set_u32(s_nvs, NVS_KEY_SCOPE_PENDING, pending);
+    if (err == ESP_OK) err = nvs_commit(s_nvs);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "scope marker write failed: %s", esp_err_to_name(err));
+        return false;
     }
-    cp_status_t st = cp_watch_state_new_epoch(&s_state);
-    if (st == CP_OK) {
-        generate_device_id(new_id);
-        strcpy(s_state.device_id, new_id);
-    }
-    uint32_t epoch = s_state.epoch;
-    if (s_send_lock != NULL) {
+    return true;
+}
+
+static bool begin_scope_transition(void)
+{
+    if (s_send_lock == NULL) return false;
+    xSemaphoreTake(s_send_lock, portMAX_DELAY);
+    if (!s_scope_ready) {
         xSemaphoreGive(s_send_lock);
+        return false;
     }
-    if (st != CP_OK) {
+    s_scope_ready = false;
+    bool ok = persist_scope_pending(1);
+    xSemaphoreGive(s_send_lock);
+    if (!ok) companion_downlink_reset();
+    return ok;
+}
+
+/* Do not publish a changed identity or permit traffic until both keys and the
+ * completion marker are committed. A failed transition remains held in RAM;
+ * a durable pending marker also prevents normal boot after interruption. */
+static bool finish_scope_transition(const char *why)
+{
+    xSemaphoreTake(s_send_lock, portMAX_DELAY);
+    cp_watch_state_t next = s_state;
+    cp_status_t st = cp_watch_state_new_epoch(&next);
+    bool ok = false;
+    if (st == CP_OK) {
+        generate_device_id(next.device_id);
+        ok = persist_epoch(next.epoch) && persist_device_id(next.device_id)
+             && persist_scope_pending(0);
+        if (ok) s_state = next;
+    } else {
         ESP_LOGE(TAG, "new epoch failed: %s", cp_status_str(st));
-        return;
     }
-    persist_epoch(epoch);
-    persist_device_id(new_id);
-    ESP_LOGI(TAG, "%s: new epoch %lu, device id rotated", why, (unsigned long)epoch);
+    xSemaphoreGive(s_send_lock);
+    /* Do not hold the send mutex across downlink reset. */
     companion_downlink_reset();
+    if (ok) {
+        xSemaphoreTake(s_send_lock, portMAX_DELAY);
+        s_scope_ready = true;
+        xSemaphoreGive(s_send_lock);
+        ESP_LOGI(TAG, "%s: durable new epoch %lu, device id rotated", why, (unsigned long)next.epoch);
+    } else {
+        ESP_LOGE(TAG, "scope transition failed; companion stopped");
+    }
+    return ok;
 }
 
 void companion_watch_on_new_pairing(void)
 {
-    start_new_pairing_scope("paired");
+    if (begin_scope_transition()) (void)finish_scope_transition("paired");
 }
 
 int companion_watch_clear_bond(void)
 {
+    if (!begin_scope_transition()) return -1;
     int rc = companion_ble_clear_bond();
-    start_new_pairing_scope("bond cleared");
-    return rc;
+    if (rc != 0) {
+        companion_downlink_reset();
+        ESP_LOGE(TAG, "bond clear failed; scope held");
+        return rc;
+    }
+    return finish_scope_transition("bond cleared") ? 0 : -1;
 }
 
 /* Sender wall-clock epoch ms. 0 until the RTC/phone sets time; past timestamps are
@@ -171,7 +210,7 @@ bool companion_watch_send(cp_action_type_t type, const char *tap_target, uint32_
 
     /* Check the link before consuming seq/frame id, so disconnected periods do not
      * use up sequence numbers. */
-    if (!companion_ble_link_ready()) {
+    if (!s_scope_ready || !companion_ble_link_ready()) {
         ESP_LOGI(TAG, "link not ready; event dropped");
         goto out;
     }
@@ -305,6 +344,13 @@ void app_main(void)
         return;
     }
 
+    uint32_t pending = 0;
+    err = nvs_get_u32(s_nvs, NVS_KEY_SCOPE_PENDING, &pending);
+    if ((err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) || pending != 0) {
+        ESP_LOGE(TAG, "unresolved scope transition; storage preserved, companion stopped");
+        return;
+    }
+
     uint32_t persisted_epoch = 0;
     err = nvs_get_u32(s_nvs, NVS_KEY_EPOCH, &persisted_epoch);
     if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
@@ -345,6 +391,7 @@ void app_main(void)
         return;
     }
 
+    s_scope_ready = true; /* tasks and mutex are initialized; boot epoch is durable */
     if (companion_ble_start() != 0) {
         ESP_LOGE(TAG, "BLE start failed");
     }
@@ -361,7 +408,8 @@ void companion_watch_device_id(char out[CP_MAX_DEVICE_ID_LEN + 1])
     if (s_send_lock != NULL) {
         xSemaphoreTake(s_send_lock, portMAX_DELAY);
     }
-    strcpy(out, s_state.device_id);
+    if (s_scope_ready) strcpy(out, s_state.device_id);
+    else out[0] = '\0';
     if (s_send_lock != NULL) {
         xSemaphoreGive(s_send_lock);
     }

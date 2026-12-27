@@ -136,9 +136,9 @@ static int phone_chr_access(uint16_t conn_handle, uint16_t attr_handle,
     if (ble_hs_mbuf_to_flat(ctxt->om, packet, sizeof(packet), &len) != 0) {
         return BLE_ATT_ERR_UNLIKELY;
     }
-    companion_downlink_on_write(packet, len, link_is_bonded_encrypted(conn_handle));
+    bool scope_ready = companion_downlink_on_write(packet, len, link_is_bonded_encrypted(conn_handle));
     memset(packet, 0, sizeof(packet));
-    return 0;
+    return scope_ready ? 0 : BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
 }
 
 static const struct ble_gatt_svc_def s_gatt_svcs[] = {
