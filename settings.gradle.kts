@@ -25,3 +25,6 @@ dependencyResolutionManagement {
 rootProject.name = "Mirror Persona"
 
 include(":app")
+
+// Standalone lab module is built explicitly; it does not replace the daily APK.
+include(":ghost-link-lab")
