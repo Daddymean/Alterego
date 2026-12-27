@@ -387,3 +387,63 @@ exploratory. Report both matching and differing openings, including any
 slowdowns. Thread CPU and allocation counters are descriptive. Allocations
 exclude retained memory and cannot establish peak heap, device energy or
 model answer quality.
+
+## Different endings and direct controls on December 27, 2026
+
+On `464584a`, the nativeCjk fixture spent 247–305 µs in
+`GrimResponsePolicy.normalized` during a 312–353 µs scripted turn.
+The replies share a Japanese opening but end with distinct ASCII digits.
+The updated policy checks the last 32 characters only if the opening is
+inconclusive. Both scans accept printable ASCII plus Unicode Other Letter (Lo) and
+Other Punctuation (Po). This includes Han, kana and the ideographic full
+stop. A difference between aligned non-space characters that survives
+lowercasing rules out equality. A space mismatch or any unsupported
+character stops that scan. When neither edge proves a difference the
+full normalization and comparison still run.
+
+In the first version, this fixture needed no normalized keys and took 35–42 µs
+in the probe. These are ranges of four host probe medians per revision
+using the December 24 timing method. They do not predict a speedup for all
+Japanese text. The new closing case varies the final English verb,
+middleOnly moves the identifier between identical stretches of prose and
+japaneseEnd changes a Han character immediately before the full stop.
+When the only difference is in the middle, the full comparison still runs.
+Removing a repeated question also creates pairs with different punctuation,
+which can independently save work.
+
+The ASCII-only version (`a163e9a`) failed the paired gate (p = 0.3125).
+The japaneseEnd control took 578 → 769 µs. That result motivated the
+Lo and Po checks. The same workloads and critical flags apply to the
+revision. Treat the comparison as exploratory because it reuses the suite.
+
+### Reproduce the comparison
+
+Copy the new benchmark into a checkout of main at
+`464584a320da62085d3d8e7c78a0664d5335535c` for A and use the candidate for B.
+Use the December 26 whole-suite protocol, retaining both critical cases
+(direct and single) and all ten other cases. Include closing, middleOnly
+and japaneseEnd once each at 4,600. Gate elapsed µs, lower is better.
+Keep the original in-suite direct control at 100 warmups. The paired
+result is exploratory because some workloads share code paths and inputs.
+
+### Check direct replies separately
+
+Run this test method alone to separate it from earlier echo work.
+
+```sh
+GRIM_BENCHMARK=1 bash gradlew --no-daemon :app:testDebugUnitTest --rerun-tasks \
+  --tests 'com.example.data.grim.GrimFollowUpBenchmarkTest.benchmarkDirectControl' --info
+```
+
+The direct request bypasses echo checks. It uses the same six turns and
+2,400-character candidate as the in-suite 4,600 setting. The early sample
+follows 100 warmups, then the warmed sample follows another 5,000. Each
+reports the median of 51 turns and checks that exactly one generation
+request returns the scripted answer. Neither measures cold app startup.
+
+For the standalone JVM diagnostic, run the direct method in a fresh
+process. In another fresh process, call benchmarkEchoChecks three times
+and compare the direct medians at 4,600 across passes. Use five processes
+per diagnostic per revision. Keep these results separate from the paired
+gate, including when the timings disagree. Thread allocations do not
+measure peak or retained heap. No inference or device energy is measured.

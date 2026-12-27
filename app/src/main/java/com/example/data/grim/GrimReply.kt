@@ -135,14 +135,22 @@ internal class GrimResponsePolicy(earlier: List<String>) {
     private val previous = earlier.toList()
     private val keys = arrayOfNulls<String>(previous.size)
 
-    // A mismatch between printable ASCII non-spaces survives trimming,
-    // whitespace collapse and ROOT lowercasing. Stop at any uncertainty.
-    // Bound the extra scan for copies and long shared openings.
-    private fun distinctOpening(a: String, b: String): Boolean {
+    // Lo (including Han and kana) and Po (including the ideographic full
+    // stop) cannot be whitespace and have no ROOT lowercase mapping.
+    // Keep cased Unicode, combining marks and surrogates on the full path.
+    private fun alignedChar(c: Char): Boolean = c in ' '..'~' || when (c.category) {
+        CharCategory.OTHER_LETTER, CharCategory.OTHER_PUNCTUATION -> true
+        else -> false
+    }
+
+    // Scan from one edge while alignment is certain. Equal runs of ASCII
+    // spaces collapse equally from either end. Only reject on a mismatch
+    // between printable non-spaces that survives ROOT lowercasing.
+    private fun distinctEdge(a: String, b: String, fromEnd: Boolean): Boolean {
         for (i in 0 until minOf(a.length, b.length, 32)) {
-            val x = a[i]
-            val y = b[i]
-            if (x !in ' '..'~' || y !in ' '..'~') return false
+            val x = a[if (fromEnd) a.lastIndex - i else i]
+            val y = b[if (fromEnd) b.lastIndex - i else i]
+            if (!alignedChar(x) || !alignedChar(y)) return false
             if (x == y) continue
             if (x == ' ' || y == ' ') return false
             if (x.lowercaseChar() != y.lowercaseChar()) return true
@@ -200,7 +208,8 @@ internal class GrimResponsePolicy(earlier: List<String>) {
         var current: String? = null
         for (i in previous.indices) {
             val prior = previous[i]
-            if (distinctOpening(answer, prior)) continue
+            if (distinctEdge(answer, prior, fromEnd = false) ||
+                distinctEdge(answer, prior, fromEnd = true)) continue
             if (current == null) {
                 current = normalized(answer)
                 if (current.isEmpty()) return false
