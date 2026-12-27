@@ -1,0 +1,60 @@
+name: GHOST USB ROM metadata APK HOLD
+on:
+  push:
+    branches: ['frank/ghost-usb-android-hold']
+    paths:
+      - 'firmware/watch-usb-preflight/android/**'
+      - '.github/workflows/watch-usb-android-hold.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Host ROM protocol synthetic tests
+        working-directory: firmware/watch-usb-preflight/android
+        run: |
+          set -euo pipefail
+          javac -d "$RUNNER_TEMP/ghost-host" app/src/main/java/com/ghost/preflight/RomProtocol.java host_test/RomProtocolTest.java
+          java -cp "$RUNNER_TEMP/ghost-host" com.ghost.preflight.RomProtocolTest
+      - name: Build isolated metadata APK
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" --sdk_root="$sdk_root" 'platforms;android-36' 'build-tools;36.0.0'
+          bash gradlew -p firmware/watch-usb-preflight/android --no-daemon :app:assembleDebug :app:lintDebug
+      - name: Verify APK identity, permissions and signature
+        run: |
+          set -euo pipefail
+          apk=firmware/watch-usb-preflight/android/app/build/outputs/apk/debug/app-debug.apk
+          out="$RUNNER_TEMP/ghost-metadata-apk"
+          mkdir -p "$out"
+          cp "$apk" "$out/GHOST-ROM-Metadata-Lab.apk"
+          cd "$out"
+          sha256sum GHOST-ROM-Metadata-Lab.apk | tee SHA256SUMS
+          git -C "$GITHUB_WORKSPACE" rev-parse HEAD | tee commit.txt
+          bt="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}/build-tools/36.0.0"
+          "$bt/apksigner" verify --verbose --print-certs GHOST-ROM-Metadata-Lab.apk | tee signer.txt
+          "$bt/aapt" dump badging GHOST-ROM-Metadata-Lab.apk | tee identity.txt
+          grep -F "package: name='com.ghost.preflight.romlab20261227'" identity.txt
+          "$bt/aapt" dump permissions GHOST-ROM-Metadata-Lab.apk | tee permissions.txt
+          if grep -F 'uses-permission:' permissions.txt; then exit 1; fi
+          "$bt/aapt" dump xmltree GHOST-ROM-Metadata-Lab.apk AndroidManifest.xml | tee manifest.txt
+          grep -E 'android:allowBackup.*0x0$' manifest.txt
+          grep -F 'android.hardware.usb.host' manifest.txt
+          unzip -t GHOST-ROM-Metadata-Lab.apk
+      - name: Upload metadata-only lab evidence and artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ghost-rom-metadata-lab-${{ github.run_id }}
+          path: ${{ runner.temp }}/ghost-metadata-apk/
+          if-no-files-found: error

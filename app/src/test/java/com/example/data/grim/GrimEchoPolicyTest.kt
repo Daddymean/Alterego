@@ -114,6 +114,79 @@ class GrimEchoPolicyTest {
         assertFalse(GrimResponsePolicy(listOf("A\u200bB")).echoes("A B"))
     }
 
+    @Test fun laterChecksStillSeeSkippedHistoryAndOriginalSnapshot() {
+        val earlier = mutableListOf("Check price.", "Weigh the item.", "Record fees.")
+        val policy = GrimResponsePolicy(earlier)
+        earlier.clear()
+        assertFalse(policy.echoes("Compare prices."))
+        assertTrue(policy.echoes("record FEES."))
+        assertTrue(policy.echoes("  weigh\t the item."))
+        assertFalse(policy.echoes("Check prices."))
+        assertTrue(policy.echoes("CHECK PRICE."))
+    }
+
+    @Test fun openingFilterDefersToFullNormalizationWhenAlignmentOrCaseCanChange() {
+        val whitespace = Regex("""\s+""")
+        fun key(s: String) = s.trim().replace(whitespace, " ").lowercase(Locale.ROOT)
+        val prefix = "same opening ".repeat(4)
+        val pairs = listOf(
+            "LOT  7" to "lot 7", " lot 7" to "lot 7 ", "A\tB" to "a b",
+            "I\u0307tem" to "İtem", "Kettle" to "Kettle", "ΟΣ" to "ος",
+            "LOT 7" to "lot 8", "A@B" to "a`b", "Lot 7" to "Lot 70",
+            "東京 7" to "東京 8", "Sell." to "Do not sell.", "  " to "\t"
+        )
+        for ((a, b) in pairs) for (start in listOf("", "A ", prefix)) {
+            val left = start + a
+            val right = start + b
+            val expected = key(left).isNotEmpty() && key(left) == key(right)
+            assertEquals(expected, GrimResponsePolicy(listOf(left)).echoes(right))
+            assertEquals(expected, GrimResponsePolicy(listOf(right)).echoes(left))
+        }
+    }
+
+    @Test fun endingDifferencesDoNotHideCopiesAfterWhitespaceAndCaseNormalization() {
+        val whitespace = Regex("""\s+""")
+        fun key(s: String) = s.trim().replace(whitespace, " ").lowercase(Locale.ROOT)
+        val head = "東京の市場価格 ".repeat(20)
+        val endings = listOf(
+            "A.  " to "a.", "A  B" to "a b", "A\tB" to "a B",
+            "ΟΣ END" to "ος end", "K" to "k", "İ" to "i\u0307",
+            "📦 Lot 7." to "📦 LOT 8.", "Sell." to "Do not sell.",
+            "x\u202fB" to "X B", "A" to "A!", "a" to "ba"
+        )
+        for ((left, right) in endings) for (length in listOf(0, 1, 31, 32, 33)) {
+            val tail = ".".repeat(length)
+            val a = head + left + tail
+            val b = head + right + tail
+            val expected = key(a) == key(b)
+            assertEquals(expected, GrimResponsePolicy(listOf(a)).echoes(b))
+            assertEquals(expected, GrimResponsePolicy(listOf(b)).echoes(a))
+        }
+    }
+
+    @Test fun uncasedLettersAndPunctuationPreserveWholeStringComparison() {
+        val whitespace = Regex("""\s+""")
+        fun key(s: String) = s.trim().replace(whitespace, " ").lowercase(Locale.ROOT)
+        val start = "市場の見積もり。".repeat(12)
+        val endings = listOf("東。", "西。", "あ。", "ア。", "É。", "é。", "İ。", "i\u0307。",
+            "a。", "A。", "A  。", "A 。", "ΟΣ。", "ος。", "📦。", "東？", "東！")
+        for (tail in endings) {
+            val policy = GrimResponsePolicy(listOf(start + tail))
+            for (candidate in endings) {
+                assertEquals(key(start + tail) == key(start + candidate), policy.echoes(start + candidate))
+            }
+        }
+    }
+
+    @Test fun skippedEndingsRemainAvailableForLaterRepairs() {
+        val prefix = "Check completed sales. ".repeat(20)
+        val policy = GrimResponsePolicy(listOf(prefix + "Bid 40.", prefix + "Bid 50."))
+        assertFalse(policy.echoes(prefix + "Bid 60."))
+        assertTrue(policy.echoes(prefix + "BID  50."))
+        assertTrue(policy.echoes(prefix + "bid 40."))
+        assertFalse(policy.echoes(prefix + "Bid 40?"))
+    }
+
     @Test fun mixedScriptLabelsCollapseAsciiRunsWithoutChangingMeaning() {
         val policy = GrimResponsePolicy(listOf("CAFÉ\t  東京  １２３\r\nΟΣ"))
         assertTrue(policy.echoes("café 東京 １２３ ος"))

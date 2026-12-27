@@ -93,6 +93,7 @@ internal class AndroidCompanionBleTransport(
     private val allowlist: CompanionDeviceAllowlist,
     private val scope: CoroutineScope,
     private val scanWindowMs: Long = DEFAULT_SCAN_WINDOW_MS,
+    exposeLabBindingCandidate: Boolean = false,
 ) {
     private val appContext: Context = context.applicationContext
     private val session = CompanionBleSession(
@@ -100,6 +101,7 @@ internal class AndroidCompanionBleTransport(
         allowlist = allowlist,
         monotonicClock = { SystemClock.elapsedRealtime() },
         wallClock = { System.currentTimeMillis() },
+        exposeLabBindingCandidate = exposeLabBindingCandidate,
     )
 
     private val _state = MutableStateFlow<CompanionBleSession.State>(CompanionBleSession.State.Stopped)
@@ -246,7 +248,7 @@ internal class AndroidCompanionBleTransport(
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
-            if (characteristic.uuid != COMPANION_EVENT_CHAR_UUID) return
+            if (characteristic.uuid != COMPANION_EVENT_CHAR_UUID || !downlinkGuard.isCurrent(gatt)) return
             val outcome = session.onCharacteristicNotification(
                 address = gatt.device?.address,
                 bytes = value.copyOf(),
@@ -261,7 +263,7 @@ internal class AndroidCompanionBleTransport(
             characteristic: BluetoothGattCharacteristic,
         ) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return
-            if (characteristic.uuid != COMPANION_EVENT_CHAR_UUID) return
+            if (characteristic.uuid != COMPANION_EVENT_CHAR_UUID || !downlinkGuard.isCurrent(gatt)) return
             val raw = characteristic.value ?: return
             val outcome = session.onCharacteristicNotification(
                 address = gatt.device?.address,

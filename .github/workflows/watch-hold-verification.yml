@@ -2,6 +2,8 @@ name: Waveshare HOLD verification
 on:
   push:
     branches: ['frank/ghost-watch-scope-hold']
+  pull_request:
+    branches: [main]
     paths:
       - 'firmware/watch-esp32s3/**'
       - '.github/workflows/watch-hold-verification.yml'
