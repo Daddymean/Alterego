@@ -73,18 +73,23 @@ static bool persist_device_id(const char *id)
 }
 
 /* Loads or creates the pairing-scoped random device id. */
-static void load_or_create_device_id(char out[CP_MAX_DEVICE_ID_LEN + 1])
+static bool load_or_create_device_id(char out[CP_MAX_DEVICE_ID_LEN + 1])
 {
     size_t len = CP_MAX_DEVICE_ID_LEN + 1;
     esp_err_t err = nvs_get_str(s_nvs, NVS_KEY_DEVICE, out, &len);
-    if (err == ESP_OK && cp_is_valid_device_id(out)) {
-        return;
+    if (err == ESP_OK) {
+        if (cp_is_valid_device_id(out)) {
+            return true;
+        }
+        ESP_LOGE(TAG, "stored device id invalid; companion stopped");
+        return false;
     }
-    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
-        ESP_LOGW(TAG, "reading device id failed: %s", esp_err_to_name(err));
+    if (err != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGE(TAG, "reading device id failed: %s; companion stopped", esp_err_to_name(err));
+        return false;
     }
     generate_device_id(out);
-    persist_device_id(out);
+    return persist_device_id(out);
 }
 
 static bool persist_epoch(uint32_t epoch)
@@ -288,15 +293,17 @@ static void clear_bond_button_task(void *arg)
 void app_main(void)
 {
     esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        err = nvs_flash_init();
+    if (err != ESP_OK) {
+        /* Never erase the shared NVS partition to recover from an init error:
+         * it can also contain bonds or data left by a previous firmware. */
+        ESP_LOGE(TAG, "NVS init failed: %s; storage preserved, companion stopped", esp_err_to_name(err));
+        return;
     }
-    ESP_ERROR_CHECK(err);
-    ESP_ERROR_CHECK(nvs_open(NVS_NAMESPACE, NVS_READWRITE, &s_nvs));
-
-    char device_id[CP_MAX_DEVICE_ID_LEN + 1] = {0};
-    load_or_create_device_id(device_id);
+    err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &s_nvs);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "NVS open failed: %s; companion stopped", esp_err_to_name(err));
+        return;
+    }
 
     uint32_t persisted_epoch = 0;
     err = nvs_get_u32(s_nvs, NVS_KEY_EPOCH, &persisted_epoch);
@@ -305,12 +312,19 @@ void app_main(void)
         ESP_LOGE(TAG, "reading epoch failed: %s; companion stopped", esp_err_to_name(err));
         return;
     }
+    char device_id[CP_MAX_DEVICE_ID_LEN + 1] = {0};
+    if (!load_or_create_device_id(device_id)) {
+        return;
+    }
     cp_status_t st = cp_watch_state_boot(&s_state, device_id, persisted_epoch);
     if (st != CP_OK) {
         ESP_LOGE(TAG, "epoch state failed: %s", cp_status_str(st));
         return;
     }
-    persist_epoch(s_state.epoch);
+    if (!persist_epoch(s_state.epoch)) {
+        ESP_LOGE(TAG, "boot epoch not durable; companion stopped");
+        return;
+    }
     ESP_LOGI(TAG, "companion watch boot, epoch %lu", (unsigned long)s_state.epoch);
 
     s_send_lock = xSemaphoreCreateMutex();
