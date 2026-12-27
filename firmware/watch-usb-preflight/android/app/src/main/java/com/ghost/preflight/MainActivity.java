@@ -84,9 +84,10 @@ public final class MainActivity extends Activity {
         if(d==null){status.setText("HOLD: exactly one supported native USB Serial/JTAG device required.");return;}
         if(!manager.hasPermission(d)){
             requested=d;read.setEnabled(false);
-            // Explicit package-scoped immutable PendingIntent, per Android USB-host guide.
+            // Explicit package-scoped PendingIntent. It must be mutable so the system can
+            // attach EXTRA_DEVICE and EXTRA_PERMISSION_GRANTED to the result.
             Intent grant=new Intent(PERMISSION).setPackage(getPackageName());
-            PendingIntent pi=PendingIntent.getBroadcast(this,0,grant,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_CANCEL_CURRENT);
+            PendingIntent pi=PendingIntent.getBroadcast(this,0,grant,PendingIntent.FLAG_MUTABLE|PendingIntent.FLAG_CANCEL_CURRENT);
             manager.requestPermission(d,pi);
             status.setText("Waiting for explicit USB permission.");return;
         }
