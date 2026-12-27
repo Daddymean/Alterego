@@ -331,3 +331,59 @@ a runtime and code paths, so the sign-flip result is exploratory.
 Report thread CPU and allocated bytes separately. Initialization, peak
 heap, retained memory, model quality, frequency on devices and battery
 consumption are outside this benchmark.
+
+## Distinct openings on December 26, 2026
+
+On `6ec6998`, the dense Japanese fixture with differing lot numbers spent
+338–351 µs of a 406–414 µs scripted repair normalizing echo keys in two
+instrumented host runs. This is a measurement of that synthetic workload.
+It says nothing about how often such replies occur on a phone.
+
+The policy can rule out a copy when two aligned printable ASCII characters
+differ even after lowercasing. It checks up to 32 characters, stopping at
+control characters, non-ASCII text or a space mismatch because normalization
+may realign the strings. Identical openings and ambiguous cases still use
+the original full comparison. Normalized history keys are computed on demand
+and reused only inside the current turn. The original strings stay in the
+turn-local snapshot. No prompts or generated output are edited.
+
+### Control the opening and run order
+
+Most existing spacing fixtures start with a different lot number on each
+answer. This makes early rejection possible even for a Japanese body.
+To separate that effect from general Unicode performance, `nativeCjk` starts
+in Japanese with the identifier at the end, `sharedStart` moves the label
+after identical English prose, and `varied` starts with different verbs.
+
+For isolated measurements run each case in a separate test worker. For
+example, run the following from the repository root.
+
+```sh
+for kind in single denseCjk nativeCjk sharedStart varied; do
+  GRIM_BENCHMARK=1 GRIM_SPACING_CASE="$kind" \
+    bash gradlew --no-daemon :app:testDebugUnitTest --rerun-tasks \
+    --tests 'com.example.data.grim.GrimFollowUpBenchmarkTest.benchmarkEchoWhitespace' --info
+done
+```
+
+The selected case runs at 4,600 first with 5,000 warmups to reduce compiler
+noise. Other lengths keep 250 warmups. An unknown case fails the test.
+Use the same benchmark source on both revisions. Isolated timings and
+whole-suite timings are different experiments and should be reported separately.
+
+### Paired whole-suite protocol
+
+Use the December 24 host setup without the selector. Compare A
+(`6ec699890c4e0a2e8111611245f51fe4f0b70af2`) and B (this change) in order
+AB, BA, AB, BA, AB. Run `benchmarkEchoChecks` then `benchmarkEchoWhitespace`
+in each fresh JVM. Use the median of 51 turns as one sample per workload
+per JVM. For the paired evaluation tool compare elapsed µs at the 4,600
+setting, lower is better. Critical cases are direct and single. Also use
+copy, denseCjk, nativeCjk, sharedStart, varied, checklist, wideSeparator,
+quotation, ledger and dimensions. Keep all other cases diagnostic.
+
+Several fixtures share code paths and headers, so the sign-flip result is
+exploratory. Report both matching and differing openings, including any
+slowdowns. Thread CPU and allocation counters are descriptive. Allocations
+exclude retained memory and cannot establish peak heap, device energy or
+model answer quality.
