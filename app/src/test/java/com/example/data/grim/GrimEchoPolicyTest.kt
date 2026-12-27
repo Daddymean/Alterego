@@ -144,6 +144,35 @@ class GrimEchoPolicyTest {
         }
     }
 
+    @Test fun endingDifferencesDoNotHideCopiesAfterWhitespaceAndCaseNormalization() {
+        val whitespace = Regex("""\s+""")
+        fun key(s: String) = s.trim().replace(whitespace, " ").lowercase(Locale.ROOT)
+        val head = "東京の市場価格 ".repeat(20)
+        val endings = listOf(
+            "A.  " to "a.", "A  B" to "a b", "A\tB" to "a B",
+            "ΟΣ END" to "ος end", "K" to "k", "İ" to "i\u0307",
+            "📦 Lot 7." to "📦 LOT 8.", "Sell." to "Do not sell.",
+            "x\u202fB" to "X B", "A" to "A!", "a" to "ba"
+        )
+        for ((left, right) in endings) for (length in listOf(0, 1, 31, 32, 33)) {
+            val tail = ".".repeat(length)
+            val a = head + left + tail
+            val b = head + right + tail
+            val expected = key(a) == key(b)
+            assertEquals(expected, GrimResponsePolicy(listOf(a)).echoes(b))
+            assertEquals(expected, GrimResponsePolicy(listOf(b)).echoes(a))
+        }
+    }
+
+    @Test fun skippedEndingsRemainAvailableForLaterRepairs() {
+        val prefix = "Check completed sales. ".repeat(20)
+        val policy = GrimResponsePolicy(listOf(prefix + "Bid 40.", prefix + "Bid 50."))
+        assertFalse(policy.echoes(prefix + "Bid 60."))
+        assertTrue(policy.echoes(prefix + "BID  50."))
+        assertTrue(policy.echoes(prefix + "bid 40."))
+        assertFalse(policy.echoes(prefix + "Bid 40?"))
+    }
+
     @Test fun mixedScriptLabelsCollapseAsciiRunsWithoutChangingMeaning() {
         val policy = GrimResponsePolicy(listOf("CAFÉ\t  東京  １２３\r\nΟΣ"))
         assertTrue(policy.echoes("café 東京 １２３ ος"))

@@ -131,6 +131,31 @@ class GrimFollowUpBenchmarkTest {
         }
     }
 
+    // Run this method in its own worker. The original in-suite direct
+    // control above remains a separate measurement with its usual warmup.
+    @Test fun benchmarkDirectControl() {
+        assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
+        runBlocking {
+            val text = "Check comparable sales before choosing a bid. ".repeat(110).take(4600).trimEnd()
+            fun prose(id: Int) = "Lot $id. $text."
+            val history = List(6) { GrimExchange("Task $it", prose(it) + " What is the fee?") }
+            val candidate = prose(6).take(2400)
+            val performance = GrimPerformance()
+            suspend fun turn(): String {
+                var calls = 0
+                val reply = generateGrimReply(history, "Give a summary", performance = performance) {
+                    check(it.step == GrimStep.GENERATE)
+                    calls++
+                    candidate
+                }
+                check(calls == 1)
+                return reply
+            }
+            measure("direct=early", 100, candidate) { turn() }
+            measure("direct=warmed", 5000, candidate) { turn() }
+        }
+    }
+
     @Test fun benchmarkEchoWhitespace() {
         assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
         runBlocking {
@@ -161,7 +186,10 @@ class GrimFollowUpBenchmarkTest {
                     "denseCjk" to "東京市場価格表".repeat(660),
                     "nativeCjk" to "東京市場価格表".repeat(660),
                     "sharedStart" to plain,
-                    "varied" to plain
+                    "varied" to plain,
+                    "closing" to checklist,
+                    "middleOnly" to plain,
+                    "japaneseEnd" to "東京市場価格表".repeat(660)
                 )
                 require(selected == null || selected in inputs) { "Unknown GRIM_SPACING_CASE" }
                 // Long fixtures can still be compiling at the shorter warmup.
@@ -177,6 +205,15 @@ class GrimFollowUpBenchmarkTest {
                     fun answer(id: Int) = when (kind) {
                         "nativeCjk" -> "$body。番号$id."
                         "sharedStart" -> "$body. Lot $id."
+                        "closing" -> {
+                            val verbs = listOf("inspect", "weigh", "find", "check", "record", "allow", "compare", "verify")
+                            "$body. Next step: ${verbs[id]}."
+                        }
+                        "middleOnly" -> {
+                            val mid = body.length / 2
+                            "${body.take(mid)} item $id ${body.drop(mid)}."
+                        }
+                        "japaneseEnd" -> "$body。発送先は${"東西南北上下左右"[id]}。"
                         "varied" -> {
                             val action = listOf("Inspect", "Weigh", "Find", "Check", "Record", "Allow", "Compare", "Verify")
                             "${action[id]} the item. $body."
