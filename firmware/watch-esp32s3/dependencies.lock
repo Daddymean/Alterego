@@ -75,4 +75,3 @@ direct_dependencies:
 manifest_hash: bda826acd0f83e78527b59fc5784077f79815d4060e73c3097e1cbc926abea27
 target: esp32s3
 version: 2.0.0
-
