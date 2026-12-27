@@ -111,6 +111,7 @@ internal class CompanionBleSession(
     private val wallClock: () -> Long = { 0L },
     private val initialBackoffMs: Long = COMPANION_INITIAL_BACKOFF_MS,
     private val maxBackoffMs: Long = COMPANION_MAX_BACKOFF_MS,
+    private val exposeLabBindingCandidate: Boolean = false,
 ) {
     init {
         require(initialBackoffMs >= 1L) { "initialBackoffMs must be >= 1" }
@@ -149,7 +150,7 @@ internal class CompanionBleSession(
             val reason: CompanionWireCodec.DecodeErrorReason,
             val rejectReason: com.example.data.companion.CompanionRejectReason? = null,
         ) : PacketOutcome
-        data class GateDecision(val decision: CompanionGate.Decision) : PacketOutcome
+        data class GateDecision(val decision: CompanionGate.Decision, val labBindingCandidate: String? = null) : PacketOutcome
     }
 
     private var started: Boolean = false
@@ -300,7 +301,14 @@ internal class CompanionBleSession(
             nowMs = receivedAtMs,
             nowWallMs = nowWallMs,
         )
-        return PacketOutcome.GateDecision(decision)
+        val candidate = if (exposeLabBindingCandidate &&
+            decision is CompanionGate.Decision.Dropped &&
+            decision.reason == CompanionGate.DropReason.NO_DEVICE_BOUND &&
+            envelope.action is com.example.data.companion.CompanionAction.Tap &&
+            (envelope.action.target == "lab" || envelope.action.target == null) &&
+            envelope.timestampMs - nowWallMs <= com.example.data.companion.COMPANION_MAX_FUTURE_SKEW_MS
+        ) envelope.deviceId else null
+        return PacketOutcome.GateDecision(decision, candidate)
     }
 
     /**

@@ -1,0 +1,42 @@
+name: GHOST Link Lab HOLD verification
+on:
+  push:
+    branches: ['frank/ghost-link-lab-hold']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install pinned Android SDK
+        run: sdkmanager 'platforms;android-36.1' 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Verify isolated module
+        run: bash gradlew --no-daemon :ghost-link-lab:testDebugUnitTest :ghost-link-lab:assembleDebug :ghost-link-lab:lintDebug
+      - name: Record identity and isolate permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .lab-outputs
+          apk=ghost-link-lab/build/outputs/apk/debug/ghost-link-lab-debug.apk
+          cp "$apk" .lab-outputs/GHOST-Link-Lab.apk
+          git rev-parse HEAD | tee .lab-outputs/commit.txt
+          (cd .lab-outputs && sha256sum GHOST-Link-Lab.apk | tee apk-sha256.txt)
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/36.0.0"
+          "$sdk/apksigner" verify --verbose --print-certs "$apk" | tee .lab-outputs/signer.txt
+          "$sdk/aapt" dump badging "$apk" | tee .lab-outputs/badging.txt
+          grep -F "package: name='com.aistudio.mirrorpersona.zkvypw.ghostlinklab20261227'" .lab-outputs/badging.txt
+          ! grep -E 'android.permission.(INTERNET|RECORD_AUDIO|ACCESS_FINE_LOCATION)' .lab-outputs/badging.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghost-link-lab-${{ github.run_id }}
+          path: .lab-outputs/
+          include-hidden-files: true
+          if-no-files-found: error
