@@ -447,3 +447,51 @@ and compare the direct medians at 4,600 across passes. Use five processes
 per diagnostic per revision. Keep these results separate from the paired
 gate, including when the timings disagree. Thread allocations do not
 measure peak or retained heap. No inference or device energy is measured.
+
+## Ideographic full stop on December 28, 2026
+
+On `a154a85`, the question scanner walked backward past the ideographic
+full stop (。) before an ASCII question. It could tokenize a whole statement
+as part of that question and remove the statement along with it. In the
+japaneseEnd fixture, preparing prior question tokens took 241–300 µs out
+of 537–570 µs per scripted turn. Replacing just the last ideographic full
+stop with an ASCII period reduced preparation to 3 µs in the same probe.
+
+The scanner now stops at U+3002 in addition to its existing boundaries.
+Only the clause after the stop participates in question matching. This
+can change the decision to repair when the same short question follows
+different statements, or when two distinct questions follow similar
+statements. Full-width question marks are still ordinary text. There is
+no change to the similarity threshold, retry limit or generation budget.
+
+The same probe measured 2 µs preparing history in 43–54 µs per turn after
+the change. Ranges cover two medians of 151 measured turns following 700
+warmups. Preparation includes the six-turn question scan and word sets
+inside the lazy prior block. It overlaps the candidate check. The probe
+is separate from both app code and the uninstrumented benchmark.
+
+### Run the history comparison
+
+Copy this revision's GrimFollowUpBenchmarkTest.kt into a checkout of
+`a154a853a9b30ae538c3fb77e0ec22b787400a97` for the baseline. Use identical
+toolchains and run this on each revision.
+
+```sh
+GRIM_BENCHMARK=1 bash gradlew --no-daemon :app:testDebugUnitTest --rerun-tasks \
+  --tests 'com.example.data.grim.GrimFollowUpBenchmarkTest.benchmarkQuestionBoundaries' --info
+```
+
+The direct request contains a fresh question. Every turn checks that it
+returns the exact reply after one generation. The six cases use a matched
+pair of long Japanese bodies with different stops, a mixed catalog, a
+single short history, several questions per turn and a no-question control.
+Each uses 500 warmups and 51 measured turns. This includes context building
+but skips follow-up echo checks.
+
+For the paired JVM comparison use the December 27 procedure with all
+15 existing cases and append benchmarkQuestionBoundaries in the same
+process. Add its six cases once each. Keep direct and single critical.
+Measure elapsed µs, lower is better. Report thread CPU and allocated
+bytes separately. Several inputs are related so the gate is exploratory.
+Keep the standalone direct diagnostic separate. No inference, peak heap,
+device battery or workload frequency is measured.

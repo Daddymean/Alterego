@@ -95,4 +95,44 @@ class GrimQuestionReplyTest {
         }
         assertEquals("A detail.", result)
     }
+
+    @Test fun repeatedQuestionAfterIdeographicStopKeepsAnswerWhenRepairFails() = runTest {
+        val history = listOf(GrimExchange("Earlier", "前回の見積もり。送料は?"))
+        val steps = mutableListOf<GrimStep>()
+        val result = generateGrimReply(history, "Go deeper", performance = GrimPerformance()) {
+            steps += it.step
+            if (it.step == GrimStep.REPAIR) error("Synthetic failure")
+            "送料は税込です。送料は??"
+        }
+        assertEquals("送料は税込です。", result)
+        assertEquals(listOf(GrimStep.GENERATE, GrimStep.REPAIR), steps)
+    }
+
+    @Test fun sharedProseDoesNotMakeDistinctShortQuestionsRepeated() = runTest {
+        val common = "Check the listed prices against comparable sales in the same market。"
+        val history = listOf(GrimExchange("Earlier", common + " When?"))
+        val fresh = common + " Where?"
+        val steps = mutableListOf<GrimStep>()
+        val result = generateGrimReply(history, "Go deeper", performance = GrimPerformance()) {
+            steps += it.step
+            fresh
+        }
+        assertEquals(fresh, result)
+        assertEquals(listOf(GrimStep.GENERATE), steps)
+    }
+
+    @Test fun repairKeepsStatementBeforeQuestionAndFilteredCopiesStillCount() = runTest {
+        val history = listOf(GrimExchange("Earlier", "価格は百円です。 What size?"))
+        suspend fun turn(repair: String): String {
+            val steps = mutableListOf<GrimStep>()
+            val result = generateGrimReply(history, "Go deeper", performance = GrimPerformance()) {
+                steps += it.step
+                if (it.step == GrimStep.REPAIR) repair else "価格は百円です。"
+            }
+            assertEquals(listOf(GrimStep.GENERATE, GrimStep.REPAIR), steps)
+            return result
+        }
+        assertEquals("送料は別です。", turn("送料は別です。 What size?"))
+        assertEquals(GRIM_DEPTH_LIMIT_MESSAGE, turn("価格は百円です。 What size?"))
+    }
 }

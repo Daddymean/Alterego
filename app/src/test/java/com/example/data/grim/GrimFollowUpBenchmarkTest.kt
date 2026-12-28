@@ -101,6 +101,41 @@ class GrimFollowUpBenchmarkTest {
         }
     }
 
+    // Keep the candidate unrelated to every historical question. This
+    // includes prior preparation but skips the follow-up echo policy.
+    @Test fun benchmarkQuestionBoundaries() {
+        assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
+        runBlocking {
+            val reply = "Which label is missing?"
+            val cases = mapOf(
+                "asciiStop" to List(6) { "東京市場価格表".repeat(600) + ". What is the fee?" },
+                "ideographicStop" to List(6) { "東京市場価格表".repeat(600) + "。 What is the fee?" },
+                "catalog" to List(6) { turn ->
+                    (1..100).joinToString("") { "Lot $turn-$it includes packaging。" } + "送料は?"
+                },
+                "singleTurn" to listOf("付属品は未確認です。".repeat(80) + "状態は?"),
+                "severalQuestions" to List(6) { turn ->
+                    (1..8).joinToString(" ") { "倉庫の在庫".repeat(30) + "。Is item $turn-$it available?" }
+                },
+                "noQuestion" to List(6) { "記録済み。".repeat(800) }
+            )
+            for ((name, replies) in cases) {
+                val history = replies.mapIndexed { i, text -> GrimExchange("Task $i", text) }
+                val performance = GrimPerformance()
+                measure("boundary=$name", 500, reply) {
+                    var calls = 0
+                    val result = generateGrimReply(history, "Give a summary", performance = performance) {
+                        check(it.step == GrimStep.GENERATE)
+                        calls++
+                        reply
+                    }
+                    check(calls == 1)
+                    result
+                }
+            }
+        }
+    }
+
     @Test fun benchmarkEchoChecks() {
         assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
         runBlocking {

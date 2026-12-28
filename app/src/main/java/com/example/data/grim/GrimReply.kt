@@ -13,7 +13,7 @@ internal inline fun forEachGrimQuestion(text: CharSequence, visit: (Int, Int) ->
         var start = mark
         while (start > from) {
             when (text[start - 1]) {
-                '.', '!', '\r', '\n' -> break
+                '.', '。', '!', '\r', '\n' -> break
                 else -> start--
             }
         }
