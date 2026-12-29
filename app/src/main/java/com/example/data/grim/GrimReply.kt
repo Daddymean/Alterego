@@ -40,11 +40,27 @@ internal inline fun removeGrimQuestions(text: String, remove: (String) -> Boolea
 private val word = Regex("""[\p{L}\p{N}]+""")
 
 private fun words(text: String): Set<String> {
-    // Reuse a single matcher for all words in this question. Keep it local
-    // so no message text survives the call through a cached matcher.
-    val matcher = word.toPattern().matcher(text.lowercase(Locale.ROOT))
+    val lower = text.lowercase(Locale.ROOT)
     val tokens = linkedSetOf<String>()
-    while (matcher.find()) tokens.add(matcher.group())
+    // Keep the platform's full Unicode letter and number categories for mixed text.
+    if (lower.any { it.code > 127 }) {
+        val matcher = word.toPattern().matcher(lower)
+        while (matcher.find()) tokens.add(matcher.group())
+        return tokens
+    }
+
+    // In lowercase ASCII, each word is exactly one run of letters and digits.
+    var start = -1
+    for (i in lower.indices) {
+        val c = lower[i]
+        if (c in 'a'..'z' || c in '0'..'9') {
+            if (start < 0) start = i
+        } else if (start >= 0) {
+            tokens.add(lower.substring(start, i))
+            start = -1
+        }
+    }
+    if (start >= 0) tokens.add(lower.substring(start))
     return tokens
 }
 

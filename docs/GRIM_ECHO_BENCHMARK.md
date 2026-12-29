@@ -495,3 +495,37 @@ Measure elapsed µs, lower is better. Report thread CPU and allocated
 bytes separately. Several inputs are related so the gate is exploratory.
 Keep the standalone direct diagnostic separate. No inference, peak heap,
 device battery or workload frequency is measured.
+
+## Dense question preparation on December 29, 2026
+
+On `d148a7ca70bfe3eed9e75d326a6efeb3c749858d`, a synthetic follow-up with
+six turns of 60 six-word questions and 60 new questions spent 178 µs
+building the prior word sets and 102 µs checking candidates in a 403 µs
+turn. With direct scanning of lowercase ASCII runs those measurements
+were 107 µs, 92 µs and 334 µs. These are diagnostic host JVM medians
+of 251 turns after 1,000 warmups. The first interval covers the lazy
+prior list in generateGrimReply, including scanning and tokenization.
+The second sums isRepeated calls. Timers add overhead.
+
+Use this revision's GrimFollowUpBenchmarkTest.kt on both revisions.
+Run the same command in each checkout with identical toolchains.
+
+```sh
+GRIM_BENCHMARK=1 bash gradlew --no-daemon :app:testDebugUnitTest --rerun-tasks \
+  --tests 'com.example.data.grim.GrimFollowUpBenchmarkTest.benchmarkDenseSimilarity' --info
+```
+
+Each case checks the exact reply and generation count. Compare six-word
+questions with punctuation-separated equivalents and a mixed Japanese
+control. The latter keeps the original Unicode regex. The five-word,
+single-candidate and repeated-question repair cases are unchanged.
+Each history has six turns with 60, 20, 3 or 1 questions per turn.
+Use 1,000 warmups for 60 and 20, otherwise 300, then 51 measured turns.
+
+For the paired comparison append benchmarkDenseSimilarity to the
+December 28 sequence. Include the six 60-question cases once each
+alongside the previous 21 cases, retaining the same two critical cases.
+Use five fresh JVMs per revision in AB BA AB BA AB order. Evaluate
+elapsed µs with the paired gate and inspect smaller histories separately.
+Thread CPU and bytes allocated are diagnostics. This stress test cannot
+estimate model latency, typical traffic, retained memory or battery use.

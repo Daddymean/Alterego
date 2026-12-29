@@ -17,10 +17,14 @@ class GrimFollowUpBenchmarkTest {
         assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
         runBlocking {
             for (n in listOf(60, 20, 3, 1)) {
-                for (kind in listOf("five", "six", "single", "repeat")) {
+                for (kind in listOf("five", "six", "single", "repeat", "punctuation", "unicode")) {
                     fun questions(turn: Int, count: Int = n) = (1..count).joinToString(" ") {
-                        if (kind == "six") "Can lot$turn item$it sell in area$turn?"
-                        else "Can lot$turn item$it sell locally?"
+                        when (kind) {
+                            "six" -> "Can lot$turn item$it sell in area$turn?"
+                            "punctuation" -> "CAN lot$turn/item$it sell-in_area$turn?"
+                            "unicode" -> "Can lot$turn item$it sell in 東京$turn?"
+                            else -> "Can lot$turn item$it sell locally?"
+                        }
                     }
                     val history = List(6) { GrimExchange("Task $it", "Answer $it. " + questions(it)) }
                     val repeated = kind == "repeat"

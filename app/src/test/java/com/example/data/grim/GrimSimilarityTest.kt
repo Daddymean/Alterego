@@ -93,6 +93,23 @@ class GrimSimilarityTest {
         assertFalse(isRepeated("lot-42?", listOf(setOf("lot42"))))
     }
 
+    @Test fun asciiRunsMatchTheWordPatternAtEveryPossibleSeparator() {
+        val original = Regex("""[\p{L}\p{N}]+""")
+        for (c in '\u0000'..'\u007f') {
+            // At most three distinct words, so the comparison requires exact equality.
+            val text = "!!A9${c}z0__A9"
+            val expected = original.findAll(text.lowercase(java.util.Locale.ROOT)).map { it.value }.toSet()
+            assertTrue("ASCII code " + c.code, isRepeated(text, listOf(expected)))
+        }
+        assertFalse(isRepeated("_! \t?", listOf(emptySet())))
+        assertFalse(isRepeated("AB-12?", listOf(setOf("ab12"))))
+    }
+
+    @Test fun nonAsciiAfterAnAsciiPrefixUsesWholeStringLowercasingAndUnicodeNumbers() {
+        assertTrue(isRepeated("LOT42_ΟΣ/½?", listOf(setOf("lot42", "ος", "½"))))
+        assertTrue(isRepeated("A9-𐐀Ⅷ?", listOf(setOf("a9", "𐐨ⅷ"))))
+    }
+
     @Test fun mixedQuestionsAgreeWithOriginalWordExtraction() {
         val original = Regex("""[\p{L}\p{N}]+""")
         val random = Random(804)
