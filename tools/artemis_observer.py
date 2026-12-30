@@ -26,6 +26,7 @@ class CaptureGuard:
         self.armed=False
         self.captures=0
         self.denied=0
+        self.denied_event='none'
 
     def __call__(self,event,args):
         if event=='subprocess.Popen':
@@ -35,6 +36,7 @@ class CaptureGuard:
         elif event not in DENY_EVENTS:
             return
         self.denied+=1
+        if self.denied_event=='none': self.denied_event=event
         raise PermissionError('observer operation denied')
 
 class NoHelper:
@@ -48,14 +50,28 @@ def receipt(width,height,digest):
             'serial':SERIAL,'observer':'pass','artemis_engine':'not_run','width':width,
             'height':height,'pixel_sha256':digest,'release_eligible':False}
 
+STAGES=frozenset(('namespace','credentials','paths','lock','import','constructor','capture','decode','receipt'))
+
+def failure_receipt(stage,exc,guard):
+    return {'schema':1,'mode':'artemis_capture_primitive','upstream_revision':UPSTREAM,
+            'serial':SERIAL,'observer':'fail','artemis_engine':'not_run',
+            'reason_type':type(exc).__name__,'stage':stage if stage in STAGES else 'unknown',
+            'denied_event':guard.denied_event if guard else 'none',
+            'captures':guard.captures if guard else 0,'denied_count':guard.denied if guard else 0,
+            'release_eligible':False}
+
 def main():
+    stage='namespace'; guard=None
     try:
         if [name for _,name in socket.if_nameindex()]!=['lo']:
             raise PermissionError('not isolated')
+        stage='credentials'
         if any(os.environ.get(k) for k in ('GH_TOKEN','GITHUB_TOKEN','GOOGLE_API_KEY','OPENAI_API_KEY','ANTHROPIC_API_KEY','ADB_SERVER_SOCKET','ANDROID_ADB_SERVER_ADDRESS')):
             raise PermissionError('unexpected credentials or routing')
+        stage='paths'
         repo=Path(os.environ['QA_ARTEMIS_ROOT']).resolve(strict=True)
         adb=str((Path(os.environ['ANDROID_SDK_ROOT'])/'platform-tools/adb').resolve(strict=True))
+        stage='lock'
         if hashlib.sha256((repo/'uv.lock').read_bytes()).hexdigest()!=LOCK_SHA:
             raise ValueError('upstream lock mismatch')
         os.environ.update({'ARTEMIS_ADB_PATH':adb,'ADB_HOST':'127.0.0.1','ADB_PORT':'5037',
@@ -68,13 +84,16 @@ def main():
         sys.addaudithook(guard)
         # Import is unmodified upstream. Do not call _get_controller, connect,
         # get_screen_data or any helper/UIAutomator2/hierarchy/agent entrypoint.
+        stage='import'
         from artemis.clients.accessibility_client import AccessibilityClient
         import inspect
         if Path(inspect.getfile(AccessibilityClient)).resolve()!=repo/'artemis/clients/accessibility_client.py':
             raise ValueError('unexpected upstream import')
         if guard.denied or guard.captures:
             raise PermissionError('unexpected import operation')
+        stage='constructor'
         client=AccessibilityClient(SERIAL,manager=NoHelper(),provision_on_connect=False)
+        stage='capture'
         guard.armed=True
         with warnings.catch_warnings():
             warnings.simplefilter('error')
@@ -82,6 +101,7 @@ def main():
             guard.armed=False
             if image is None or guard.captures!=1 or guard.denied or client._session is not None:
                 raise ValueError('unexpected capture behavior')
+            stage='decode'
             try:
                 if not (0<image.width<=4096 and 0<image.height<=4096):
                     raise ValueError('invalid capture dimensions')
@@ -95,13 +115,12 @@ def main():
                     rgb.close()
             finally:
                 image.close()
+        stage='receipt'
         print(json.dumps(result,sort_keys=True))
         return 0
     except Exception as exc:
         # No raw exception text, environment, screen data or upstream logs.
-        print(json.dumps({'schema':1,'mode':'artemis_capture_primitive','upstream_revision':UPSTREAM,
-                          'serial':SERIAL,'observer':'fail','artemis_engine':'not_run',
-                          'reason_type':type(exc).__name__,'release_eligible':False},sort_keys=True))
+        print(json.dumps(failure_receipt(stage,exc,guard),sort_keys=True))
         return 1
 
 if __name__=='__main__': raise SystemExit(main())

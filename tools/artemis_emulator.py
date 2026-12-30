@@ -122,9 +122,19 @@ def run_observer(lab,python):
     except ValueError:
         raise GateError('observer returned malformed receipt') from None
     if result.returncode:
-        reason=data.get('reason_type','unknown') if isinstance(data,dict) else 'unknown'
+        from artemis_observer import STAGES,DENY_EVENTS
+        d=data if isinstance(data,dict) else {}
+        reason=d.get('reason_type','unknown')
         if not isinstance(reason,str) or not re.fullmatch('[A-Za-z_]{1,60}',reason): reason='unknown'
-        raise GateError('observer failed: '+reason)
+        stage=d.get('stage','unknown')
+        if not isinstance(stage,str) or stage not in STAGES: stage='unknown'
+        event=d.get('denied_event','none')
+        if not isinstance(event,str) or event not in DENY_EVENTS|{'none','subprocess.Popen'}: event='unknown'
+        captures=d.get('captures',0)
+        if type(captures) is not int or captures not in (0,1): captures='unknown'
+        denied=d.get('denied_count',0)
+        if type(denied) is not int or not 0<=denied<=1000000: denied='unknown'
+        raise GateError(f'observer failed: {reason}; stage={stage}; denied_event={event}; captures={captures}; denied_count={denied}')
     return validate_observer_receipt(data)
 
 

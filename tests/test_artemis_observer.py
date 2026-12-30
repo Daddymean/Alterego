@@ -21,6 +21,18 @@ class ObserverGuardTests(unittest.TestCase):
             g=o.CaptureGuard('/sdk/adb')
             with self.assertRaises(PermissionError): g(event,())
             self.assertEqual(g.denied,1)
+            self.assertEqual(g.denied_event,event)
+    def test_failure_receipt_discloses_only_fixed_stage_event(self):
+        g=o.CaptureGuard('/sdk/adb')
+        with self.assertRaises(PermissionError):
+            g('subprocess.Popen',('/private/path',['/private/path','secret'],None,None))
+        r=o.failure_receipt('import',PermissionError('private details'),g)
+        self.assertEqual(r['stage'],'import')
+        self.assertEqual(r['denied_event'],'subprocess.Popen')
+        self.assertEqual(r['captures'],0)
+        self.assertNotIn('private',str(r))
+        self.assertEqual(r['observer'],'fail')
+
     def test_no_helper_attach(self):
         with self.assertRaises(PermissionError): o.NoHelper().attach('emulator-5554')
     def test_receipt_claims_only_capture_primitive(self):
