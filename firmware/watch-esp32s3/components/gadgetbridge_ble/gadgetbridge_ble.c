@@ -81,17 +81,18 @@ bool gb_js_normalize(const char *in, size_t in_len, char *out, size_t out_cap, s
         if (!in_str && (in_len - i) >= 6u && memcmp(in + i, "atob(\"", 6u) == 0) {
             i += 6u;
             if (!append_char(out, out_cap, &pos, '"')) return false;
-            int acc = 0;
+            uint32_t acc = 0u;
             int bits = 0;
             while (i < in_len && in[i] != '"') {
                 int v = b64_val(in[i]);
                 i++;
                 if (v < 0) continue;
-                acc = (acc << 6) | v;
+                acc = (acc << 6) | (uint32_t)v;
                 bits += 6;
                 if (bits >= 8) {
                     bits -= 8;
-                    uint8_t byte = (uint8_t)((acc >> bits) & 0xFF);
+                    uint8_t byte = (uint8_t)((acc >> bits) & 0xFFu);
+                    acc &= (1u << bits) - 1u;
                     if (!append_ascii_byte(out, out_cap, &pos, byte)) return false;
                 }
             }
