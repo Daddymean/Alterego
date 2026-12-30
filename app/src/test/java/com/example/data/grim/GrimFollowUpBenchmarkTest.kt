@@ -17,20 +17,27 @@ class GrimFollowUpBenchmarkTest {
         assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
         runBlocking {
             for (n in listOf(60, 20, 3, 1)) {
-                for (kind in listOf("five", "six", "single", "repeat", "punctuation", "unicode")) {
+                val kinds = listOf("five", "six", "single", "repeat", "punctuation", "unicode",
+                    "unicodeFirst", "unicodeMiddle", "supplementary", "numbers", "unicodeRepeat")
+                for (kind in kinds) {
                     fun questions(turn: Int, count: Int = n) = (1..count).joinToString(" ") {
                         when (kind) {
                             "six" -> "Can lot$turn item$it sell in area$turn?"
                             "punctuation" -> "CAN lot$turn/item$it sell-in_area$turn?"
-                            "unicode" -> "Can lot$turn item$it sell in 東京$turn?"
+                            // Move the same word without changing the set used for similarity.
+                            "unicode", "unicodeRepeat" -> "Can lot$turn item$it sell in 東京$turn?"
+                            "unicodeFirst" -> "東京$turn Can lot$turn item$it sell in?"
+                            "unicodeMiddle" -> "Can lot$turn 東京$turn item$it sell in?"
+                            "supplementary" -> "Can lot$turn item$it sell in 𠀀$turn?"
+                            "numbers" -> "Can lot$turn item$it sell in Ⅷ½$turn?"
                             else -> "Can lot$turn item$it sell locally?"
                         }
                     }
                     val history = List(6) { GrimExchange("Task $it", "Answer $it. " + questions(it)) }
-                    val repeated = kind == "repeat"
+                    val repeated = kind == "repeat" || kind == "unicodeRepeat"
                     val reply = "Check the label. " + when (kind) {
                         "single" -> questions(7, 1)
-                        "repeat" -> questions(0)
+                        "repeat", "unicodeRepeat" -> questions(0)
                         else -> questions(7)
                     }
                     val repair = "Compare recent sales."

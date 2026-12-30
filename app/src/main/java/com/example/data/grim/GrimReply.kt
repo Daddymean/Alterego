@@ -39,26 +39,29 @@ internal inline fun removeGrimQuestions(text: String, remove: (String) -> Boolea
 
 private val word = Regex("""[\p{L}\p{N}]+""")
 
+// Match [\p{L}\p{N}] on whole code points. isLetterOrDigit would miss
+// letter numbers (e.g. Ⅷ) and other numbers (e.g. ½).
+private fun isLowercaseWordCodePoint(cp: Int): Boolean {
+    if (cp < 128) return cp in 'a'.code..'z'.code || cp in '0'.code..'9'.code
+    val type = Character.getType(cp)
+    return type in CharCategory.UPPERCASE_LETTER.value..CharCategory.OTHER_LETTER.value ||
+        type in CharCategory.DECIMAL_DIGIT_NUMBER.value..CharCategory.OTHER_NUMBER.value
+}
+
 private fun words(text: String): Set<String> {
     val lower = text.lowercase(Locale.ROOT)
     val tokens = linkedSetOf<String>()
-    // Keep the platform's full Unicode letter and number categories for mixed text.
-    if (lower.any { it.code > 127 }) {
-        val matcher = word.toPattern().matcher(lower)
-        while (matcher.find()) tokens.add(matcher.group())
-        return tokens
-    }
-
-    // In lowercase ASCII, each word is exactly one run of letters and digits.
     var start = -1
-    for (i in lower.indices) {
-        val c = lower[i]
-        if (c in 'a'..'z' || c in '0'..'9') {
+    var i = 0
+    while (i < lower.length) {
+        val cp = lower.codePointAt(i)
+        if (isLowercaseWordCodePoint(cp)) {
             if (start < 0) start = i
         } else if (start >= 0) {
             tokens.add(lower.substring(start, i))
             start = -1
         }
+        i += Character.charCount(cp)
     }
     if (start >= 0) tokens.add(lower.substring(start))
     return tokens

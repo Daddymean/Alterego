@@ -529,3 +529,34 @@ Use five fresh JVMs per revision in AB BA AB BA AB order. Evaluate
 elapsed µs with the paired gate and inspect smaller histories separately.
 Thread CPU and bytes allocated are diagnostics. This stress test cannot
 estimate model latency, typical traffic, retained memory or battery use.
+
+## Unicode question words on December 30, 2026
+
+Use `25fc9de4be68e94c95ee77cef435210f7a2a4f98` as the baseline. Copy the
+candidate GrimFollowUpBenchmarkTest.kt to the baseline checkout and run
+this command on both revisions with the same toolchain.
+
+```sh
+GRIM_BENCHMARK=1 bash gradlew --no-daemon :app:testDebugUnitTest --rerun-tasks \
+  --tests 'com.example.data.grim.GrimFollowUpBenchmarkTest.benchmarkDenseSimilarity' --info
+```
+
+For each history size, compare unicode, unicodeFirst and unicodeMiddle.
+They move the Japanese token within the same six-word set in both history
+and candidate questions. Supplementary Han characters occupy two UTF-16
+code units. The numbers case includes a Roman numeral and a fraction.
+The unicodeRepeat case must trigger one repair. Every synthetic turn
+checks the reply and generation count. Retain the 60, 20, 3 and 1
+questions per turn settings, warmups and 51 samples from December 29.
+
+For the paired elapsed comparison, add all five new 60-question cases
+to the December 29 suite for 32 cases, with direct and single still
+critical. Use five fresh JVMs per revision in AB BA AB BA AB order.
+Keep the other history sizes, thread CPU and allocated bytes separate.
+Cases share inputs and are exploratory. A host JVM cannot validate the
+Unicode data of every Android runtime, real model answers or energy use.
+
+The word scanner keeps whole-string ROOT lowercasing. Its boundaries
+follow the letter and number categories in the existing regex, including
+supplementary characters. The separate history filter still uses the
+regex to check for the existence of a word.

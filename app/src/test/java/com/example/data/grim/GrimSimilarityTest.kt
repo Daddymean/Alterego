@@ -110,6 +110,29 @@ class GrimSimilarityTest {
         assertTrue(isRepeated("A9-𐐀Ⅷ?", listOf(setOf("a9", "𐐨ⅷ"))))
     }
 
+    @Test fun wordRunsIncludeSupplementaryLettersAndAllThreeNumberCategories() {
+        // Each expected set has fewer than four entries and requires exact equality.
+        val expected = listOf(setOf("a𐐨9", "ⅷ½𝟙", "東京"))
+        assertTrue(isRepeated("A𐐀9/Ⅷ½𝟙📦東京?", expected))
+        assertTrue(isRepeated("東京 ⅷ½𝟙 A𐐨9 Ⅷ½𝟙", expected))
+        assertFalse(isRepeated("A9/Ⅷ½𝟙📦東京?", expected))
+        assertFalse(isRepeated("A𐐀9/Ⅷ ½𝟙📦東京?", expected))
+    }
+
+    @Test fun wordBoundariesMatchRegexAcrossUnicodeCategories() {
+        val pattern = Regex("""[\p{L}\p{N}]+""")
+        // Exercise the boundaries of the category ranges, including unpaired UTF-16.
+        val pieces = listOf("ǅ", "ʰ", "木", "𝟡", "Ⅻ", "¼", "𐐀", "𠀀", "📦", "—", "_",
+            "\u0301", "\u093E", "\u20DD", "\u200D", "\uD800", "\uDC00", "\u0000")
+        for (piece in pieces) {
+            for (question in listOf("A${piece}9", "${piece}A?9$piece", "A9?$piece")) {
+                val lower = question.lowercase(java.util.Locale.ROOT)
+                val expected = pattern.findAll(lower).map { it.value }.toSet()
+                assertTrue(question, isRepeated(question, listOf(expected)))
+            }
+        }
+    }
+
     @Test fun mixedQuestionsAgreeWithOriginalWordExtraction() {
         val original = Regex("""[\p{L}\p{N}]+""")
         val random = Random(804)
