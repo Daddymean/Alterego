@@ -100,6 +100,36 @@
 
 *(Deferred per user confirmation `1`: `CompanionBlePermissionsTest` requires Robolectric SDK 14 jar blocked by external Maven Central HTTP 429 in this VM; run on CI or after quota window.)*
 
+## Wave 3 — P1 ESP32-S3 Watch (`firmware/watch-esp32s3/`, `tools/watch-hud-sim/`, `:ghost-link-lab`)
+
+### Atomic Commits (`roadmap/cross-project-dec29`)
+1. **`42de26ea1c271b88910461368bcdae9572224b2c`** (+ **`d3a8e2ca547c3b146db739cd492576081ff9cb39`** UBSan unsigned accumulator fix in `atob()`) — `feat(watch): port Sylkron encrypted Gadgetbridge BLE and AMOLED dim-clock power saving`
+   - Upstream: `https://github.com/reynsys/Sylkron` @ `8ba505ca37228a2c87b1a8ced4711d8cfd62b4a7` (`Apache-2.0`; skipped `wifi_wx.c` Open-Meteo CC BY 4.0 and all font files).
+   - Components: `watch_power/` (verified Waveshare 2.06 pinouts in `watch_board_pins.h`, QMI8658 wrist-raise, AXP2101 battery, PCF85063 BCD RTC, AMOLED active/dim-clock/sleep FSM) and `gadgetbridge_ble/` (gated strictly on `link_secured == true`).
+2. **`1bcb3212c6c8893ef6939f2538bc1324ddd3f0ee`** — `feat(watch): port beecord 2.06 audio/Opus, encrypted BuzzLink, and Linux virtual sim`
+   - Upstream: `https://github.com/scottli139/beecord` @ `f407dca5dfd3ce852f2738ce5d2544540c113ec1` (`Apache-2.0`) + `esphome/micro-opus` (`^0.3.6`, `Apache-2.0`; zero `espressif/esp_audio_codec`).
+   - Components: `buzzlink_audio/` (`CONFIG_OPUS_FLOATING_POINT=n`, scoped `-Wno-error=maybe-uninitialized` on `esphome__micro-opus`), `docs/BUZZLINK.md`, `tools/ble_smoke.py`, and Linux LVGL 9 `tools/watch-hud-sim/virtual_watch_sim.c` + `bmp_to_png.py` (zero macOS `sips`).
+3. **`9aab802770d1429add7d26d3d2c9c735c8364401`** — `feat(watch): add Kconfig-gated live_peer WebRTC/Opus transport (default n)`
+   - Upstream: `https://github.com/openai/openai-live-esp32` @ `4d7aacd963479d09f14b685946e8e4d0c42b8fa2` (`Apache-2.0`; zero `espressif/esp_audio_codec`, zero 1.8"/1.75" board pins).
+   - Components: `live_peer/` (portable C11 RFC 5389 STUN, SDP offer/answer with mandatory SHA-256 fingerprint, RFC 7983 demux, RFC 3550 RTP/Opus 48 kHz packetizer/depacketizer, peer state machine, 2.06 `buzz_audio_fsm_t` bridge). Gated off by default (`CONFIG_COMPANION_WEBRTC_LIVE_PEER=n`, Decision 1).
+4. **`2f2c867ee8ffdf2349ffd298781c939197b56f0e`** — `feat(watch): add Slate declarative JSON-to-LVGL cards over encrypted BLE 0xC2`
+   - Upstream: `https://github.com/mateuszsikora/slate` @ `df92781b02f48c96a5254f47443eecc3285672a5` (`MIT`; zero HA/ESPHome server, zero external fonts).
+   - Components: `slate_cards/` (zero-malloc config parser, provider-neutral bound state store, 410×502 tile layout, encrypted BLE `7b6a0003` magic `0xC2` transport wired into `companion_downlink_app.c` **after** the `dev[0] == '\0'` NVS scope-hold check, and LVGL 9 renderer in `tools/watch-hud-sim/`). Optional Wi-Fi direct provider gated off by default (`CONFIG_COMPANION_SLATE_WIFI_DIRECT=n`, Decision 1).
+
+### Verification Log (Wave 3)
+
+| UTC Timestamp | Command | Exit Code | Result Summary |
+| --- | --- | --- | --- |
+| `2026-12-30T03:25:32Z` | `bash firmware/watch-esp32s3/host_test/run_host_tests.sh` | `0` | All C11 ASan/UBSan suites passed (`downlink`: 149, `main.c`: 19, boot/pair: 19 scenarios, `board_lab_model`: 12, `downlink scope`: 159, `companion_protocol`: 1612, `sylkron power & gadgetbridge`: 53, `buzzlink & audio`: 47, `live_peer`: 59, `slate_cards`: 44; 0 failures). Kotlin cross-check skipped (`kotlinc` absent). |
+| `2026-12-30T03:25:32Z` | `python3 firmware/watch-esp32s3/tools/ble_smoke.py --self-test` | `0` | `PASS  BuzzLink ble_smoke.py --self-test (CRC vectors, PING, round-trip, corruption, frag)` |
+| `2026-12-30T03:25:42Z` | `SANITIZE=1 bash tools/watch-hud-sim/run_sim_tests.sh` | `0` | 0 warnings, ASan/UBSan clean; `test_hud_model` `39/39`; 10 somatic HUD + 6 virtual watch scenes (`vsim_01_dim_clock`..`vsim_06_slate_page2_stale`, all pairwise distinct) exported to 410×502 BMP + pure-Python PNG (`16 PNG screenshots`) |
+| `2026-12-30T03:28:17Z` | Opt-in check (temp `build_optin_check/`, deleted afterward): `idf.py -B build_optin_check -D IDF_TARGET=esp32s3 -D SDKCONFIG=build_optin_check/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;/tmp/optin_webrtc_slate.defaults" build` + `size-components` | `0` | `CONFIG_COMPANION_WEBRTC_LIVE_PEER=y`, `CONFIG_COMPANION_SLATE_BLE_CARDS=y`, `CONFIG_COMPANION_SLATE_WIFI_DIRECT=y`; `companion_watch.bin` `0x87d50` bytes (`556368` B, `0x782b0` / `47%` free of `0x100000`); `libmain.a` `16604` B, `libcompanion_protocol.a` `12005` B, `libslate_cards.a` `6288` B |
+| `2026-12-30T03:30:10Z`–`03:30:26Z` | Default BLE-only build: `rm -f sdkconfig && idf.py -D IDF_TARGET=esp32s3 build` + `check_sizes.py` + `idf.py size-components` | `0` | `companion_watch.bin` `0x87d50` bytes (`556368` B, `0x782b0` / `47%` free of `0x100000`); bootloader `0x5240` bytes (`0x2dc0` / `36%` free). `libbtdm_app.a` `88016` B, `libbt.a` `76639` B, `libmain.a` `16604` B, `libcompanion_protocol.a` `12005` B, `libslate_cards.a` `6288` B (flash only, 0 B RAM/IRAM). `liblive_peer.a` unlinked in default BLE-only build. |
+| `2026-12-30T03:30:26Z` | `sdkconfig` + `dependencies.lock` assertions | `0` | `CONFIG_COMPANION_GADGETBRIDGE_BLE=y`, `CONFIG_COMPANION_AMOLED_DIM_CLOCK=y`, `CONFIG_COMPANION_BUZZLINK_AUDIO=y`, `# CONFIG_COMPANION_WEBRTC_LIVE_PEER is not set`, `CONFIG_COMPANION_SLATE_BLE_CARDS=y`, `# CONFIG_COMPANION_SLATE_WIFI_DIRECT is not set`, `# CONFIG_OPUS_FLOATING_POINT is not set`; `esp_audio_codec` absent from `dependencies.lock`. |
+| `2026-12-30T03:26:11Z`–`03:28:09Z` | `bash gradlew --no-daemon --console=plain :ghost-link-lab:testDebugUnitTest :ghost-link-lab:assembleDebug :ghost-link-lab:lintDebug` | `0` | `BUILD SUCCESSFUL in 1m 58s`; `LinkLabTest`: `1` test, `0` skipped, `0` failures, `0` errors; debug APK & lint report built cleanly (`ghost-link-lab/build/` removed afterward because `.gitignore` only ignores root `/build`). |
+
+*(Note: `build/` / `build_optin_check/` verified under pinned ESP-IDF `v5.5.2` commit `30aaf64524299d3bde422ca9a2848090d1bc5d0f`. Zero physical hardware flashed.)*
+
 ## Windows-Host Verification Checklist (Decision 4)
 
 - [ ] Physical Pixel 10 Pro ADB / ARTEMIS live smoke runs (Wave 1 scripts; `/review`, `/memory off`, `/stats`).
@@ -107,5 +137,9 @@
   1. Run `bash native/bellbird-bridge/scripts/build_android_arm64.sh` and stage `libalterego_bellbird_jni.so` into `app/src/main/jniLibs/arm64-v8a/libalterego_bellbird_jni.so` (alongside device-verified signed Ming 3.0 `.bbpack`/`.qtts` weights in `noBackupFilesDir/bellbird_models/`).
   2. Stage the single quantized Parakeet TDT 0.6B v3 LiteRT model into `noBackupFilesDir` and verify `AotCacheManager` writes/reuses the Tensor G5 AoT cache (`SDK_INT == 36` on-device JIT/AoT or GPU/CPU fallback vs `SDK_INT >= 37` precompiled path).
   3. Confirm airplane-mode / zero-cloud speech playback uses Bellbird Ming 3.0 (or Android `TextToSpeech` fallback when `.bbpack` is absent) and never issues Gemini cloud TTS requests unless explicitly opted in.
-- [ ] Physical Waveshare ESP32-S3-Touch-AMOLED-2.06 bench checks (do not flash without explicit approval; Wave 3).
+- [ ] Physical Waveshare ESP32-S3-Touch-AMOLED-2.06 bench checks (**HOLD — do not flash without Keith's explicit approval**, Wave 3):
+  1. Verify flash map and back up existing NVS partition before any flash attempt.
+  2. After approved flash, verify LE SC single-bond pairing with Pixel 10 Pro `:ghost-link-lab`, unencrypted write rejection, `7b6a0003` `0xC1` Companion + `0xC2` Slate card delivery, and NVS scope-hold behavior on reboot.
+  3. Verify CO5300 AMOLED dim-clock brightness, QMI8658 wrist-raise wake, PCF85063 RTC time sync, and ES7210/ES8311/NS4150B pinouts match `watch_board_pins.h` with live audio capture (`esphome/micro-opus` fixed-point).
+  4. Leave `CONFIG_COMPANION_WEBRTC_LIVE_PEER=n` and `CONFIG_COMPANION_SLATE_WIFI_DIRECT=n` unless Wi-Fi opt-in bench testing is explicitly requested.
 - [ ] Local Windows/ZFS Sovereign Soul (`pdfctx`) verification (Wave 4 blueprint).
