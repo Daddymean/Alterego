@@ -66,9 +66,11 @@ jobs:
           trap cleanup EXIT
           sudo -n ip netns exec "$ns" ip link set lo up
           # Begin with an empty environment. No provider keys, GH token, proxy or remote ADB.
+          status=0
           sudo -n ip netns exec "$ns" runuser -u "$(id -un)" -- env -i \
             PATH=/usr/bin:/bin HOME="$lab/home" ANDROID_SDK_ROOT="$sdk" \
             ANDROID_AVD_HOME="$lab/avd" QA_ARCHIVE="$lab/lab.zip" QA_APK="$lab/lab.apk" \
             QA_PYTHON="$(command -v python3)" \
-            timeout --kill-after=15s 8m bash tools/artemis_emulator_run.sh | tee "$lab/receipt.txt"
+            timeout --kill-after=15s 8m bash tools/artemis_emulator_run.sh | tee "$lab/receipt.txt" || status=$?
           cat "$lab/receipt.txt" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

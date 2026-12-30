@@ -45,6 +45,12 @@ def require_devices(output):
         raise GateError('expected exactly one online disposable emulator')
 
 
+def require_install_success(output):
+    lines = output.strip().splitlines()
+    if lines not in (['Success'], ['Performing Streamed Install','Success'], ['Performing Push Install','Success']):
+        raise GateError('unexpected ADB installation result')
+
+
 def require_packages(output, *, installed):
     expected = ['package:' + PACKAGE] if installed else []
     if output.split() != expected:
@@ -129,8 +135,7 @@ class Lab:
     def install(self, apk):
         if sha(apk) != APK_SHA:
             raise GateError('APK digest mismatch before install')
-        if self.device('install',str(apk),timeout=90).strip() != 'Success':
-            raise GateError('APK install did not succeed')
+        require_install_success(self.device('install',str(apk),timeout=90))
         require_packages(self.device('shell','pm','list','packages','-3'),installed=True)
         paths = self.device('shell','pm','path',PACKAGE).splitlines()
         if len(paths)!=1 or not re.fullmatch(r'package:/data/app/[a-zA-Z0-9_~=./-]+/base\.apk',paths[0]):

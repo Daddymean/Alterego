@@ -13,6 +13,12 @@ def node(text='', cls='android.widget.TextView', pkg=q.PACKAGE, bounds='[10,20][
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_adb_install_status(self):
+        for good in ['Success\n','Performing Streamed Install\nSuccess\n','Performing Push Install\r\nSuccess\r\n']:
+            q.require_install_success(good)
+        for bad in ['', 'Success but invalid','Performing Streamed Install\nFailure [INSTALL_FAILED_INVALID_APK]','Success\nFailure','unrecognized noise\nSuccess']:
+            with self.assertRaises(q.GateError): q.require_install_success(bad)
+
     def test_exact_memory_and_negative_control(self):
         listing = node(q.EXPECTED_MEMORY)
         q.assert_memory([listing])
