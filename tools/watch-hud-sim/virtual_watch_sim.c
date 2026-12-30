@@ -9,6 +9,8 @@
 
 #include "buzz_audio_watch.h"
 #include "buzz_proto.h"
+#include "deskbot_face.h"
+#include "deskbot_face_ui_lvgl.h"
 #include "gadgetbridge_ble.h"
 #include "slate_ble_transport.h"
 #include "slate_ui_lvgl.h"
@@ -355,14 +357,25 @@ int main(int argc, char **argv)
     check(voice_dial_ui_render(lv_screen_active(), &vdial, venc.next_seq), "voice dial 410x502 LVGL rendered");
     uint64_t h7 = capture_scene(dir, "vsim_07_voice_dial_adpcm");
 
-    uint64_t hashes[7] = {h1, h2, h3, h4, h5, h6, h7};
+    /* Scene 8: 410x502 Deskbot animated companion eye/face engine (HAPPY pose + IMU tilt) */
+    db_face_anim_t db_anim;
+    db_face_init(&db_anim, 0xA17E2E60u, 0u);
+    db_face_set_pose(&db_anim, DB_POSE_HAPPY, 100u);
+    db_face_apply_imu_tilt(&db_anim, 0.35f, -0.20f, 120u);
+    db_face_frame_t db_frame;
+    db_face_step(&db_anim, 400u, &db_frame);
+    check(db_frame.pose == DB_POSE_HAPPY && db_frame.left_bbox_h > 40, "deskbot face settled on HAPPY pose");
+    check(deskbot_face_ui_render(lv_screen_active(), &db_frame), "deskbot face 410x502 LVGL rendered");
+    uint64_t h8 = capture_scene(dir, "vsim_08_deskbot_face");
+
+    uint64_t hashes[8] = {h1, h2, h3, h4, h5, h6, h7, h8};
     bool all_distinct = true;
-    for (int i = 0; i < 7; i++) {
-        for (int j = i + 1; j < 7; j++) {
+    for (int i = 0; i < 8; i++) {
+        for (int j = i + 1; j < 8; j++) {
             if (hashes[i] == hashes[j]) all_distinct = false;
         }
     }
-    check(all_distinct, "all 7 virtual watch scenes pairwise distinct");
+    check(all_distinct, "all 8 virtual watch scenes pairwise distinct");
 
     printf("virtual watch sim: %d failures\n", s_failures);
     return s_failures == 0 ? 0 : 1;

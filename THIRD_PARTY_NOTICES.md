@@ -85,6 +85,15 @@ This repository (`Daddymean/Alterego`) incorporates clean-room adaptations and s
 - **Ported / Adapted Components:**
   - `firmware/watch-esp32s3/components/voice_dial/` — portable C11 160-sample/86-byte IMA ADPCM BLE mic packet codec (`0xA1` magic), zero-malloc SPSC PCM ring buffer, 410×502 radial touch voice/macro dial model with 6.5° hysteresis and encrypted-BLE link enforcement, and LVGL 9 virtual-watch renderer (`voice_dial_ui_lvgl.c`).
 
+## summer-exe/deskbot
+
+- **Upstream URL:** https://github.com/summer-exe/deskbot
+- **Pinned Commit SHA:** `1e1a80a3e0bfbbed5069594fa4bf2205e9b39421`
+- **License:** Apache License 2.0 (`Apache-2.0`)
+- **Explicit Exclusions:** Zero round-AMOLED/servo pins, zero Arduino `.ino` glue, zero `narrowfont.h` font data, and zero Grok Voice / Wi-Fi / WebSocket / ntfy / OTA cloud code were copied.
+- **Ported / Adapted Components:**
+  - `firmware/watch-esp32s3/components/deskbot_face/` — portable C11 8-pose companion eye/face morphing (`easeOutBack` `c=1.7`), smooth cubic Hermite blink (`180 ms`), deterministic gaze saccades, QMI8658 IMU tilt float, and spherical lens projection adapted to Waveshare 2.06 (`410×502`) + LVGL 9 renderer (`deskbot_face_ui_lvgl.c`).
+
 ## Google LiteRT & LiteRT-LM
 
 - **Artifacts:** `com.google.ai.edge.litert:litert:2.4.2`, `com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.4.2`, `com.google.ai.edge.litertlm:litertlm-android:0.19.1`

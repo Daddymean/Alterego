@@ -67,6 +67,14 @@ config COMPANION_VOICE_DIAL
         PCM ring buffer, and 410x502 radial touch macro dial adapted from
         yuheng-66/esp32-voice-dial (MIT), gated strictly on encrypted BLE links.
 
+config COMPANION_DESKBOT_FACE
+    bool "Animated 410x502 companion eye/face engine (zero-cloud)"
+    default y
+    help
+        Enable the portable C11 8-pose companion eye/face morphing, cubic blink,
+        spherical lens projection, and QMI8658 IMU tilt float engine adapted from
+        summer-exe/deskbot (Apache-2.0) for Waveshare 2.06 (410x502).
+
 choice COMPANION_WAKE_WORD_BACKEND
     prompt "Wake-word backend"
     default COMPANION_WAKE_WORD_NONE

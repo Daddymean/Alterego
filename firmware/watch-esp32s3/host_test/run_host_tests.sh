@@ -100,6 +100,14 @@ done
   "$here/test_voice_dial.c" -lm -o "$build/test_voice_dial"
 "$build/test_voice_dial"
 
+"$cc" -std=c11 -Wall -Wextra -Werror -Wconversion -pedantic -O1 -g \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I "$here/../components/deskbot_face/include" \
+  -I "$here/../components/watch_power/include" \
+  "$here/../components/deskbot_face/deskbot_face.c" \
+  "$here/test_deskbot_face.c" -lm -o "$build/test_deskbot_face"
+"$build/test_deskbot_face"
+
 src="$root/app/src/main/java/com/example/data/companion"
 kotlin_srcs=("$src/CompanionEvent.kt" "$src/ble/CompanionBleProtocol.kt" "$src/ble/CompanionWireCodec.kt" "$here/kotlin/KotlinCrossCheck.kt")
 rm -rf "$build/kotlin"
