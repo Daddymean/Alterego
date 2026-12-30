@@ -1,5 +1,6 @@
 import io
 import unittest
+from unittest.mock import patch
 import zipfile
 from pathlib import Path
 import sys
@@ -13,6 +14,15 @@ def node(text='', cls='android.widget.TextView', pkg=q.PACKAGE, bounds='[10,20][
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_timeout_distinguishes_stage_and_last_fixed_reason(self):
+        lab=q.Lab('/unused')
+        with patch.object(lab,'nodes',return_value=[]), patch.object(q.time,'monotonic',side_effect=[0,0,26]), patch.object(q.time,'sleep'):
+            with self.assertRaisesRegex(q.GateError,'initial_memory: .*unique.*missing'):
+                lab.wait(lambda n:q._node(n,text=q.EMPTY_MEMORY), stage='initial_memory')
+        with patch.object(lab,'nodes',side_effect=q.GateError('foreground is not the exact Grim Lab activity')), patch.object(q.time,'monotonic',side_effect=[0,0,26]), patch.object(q.time,'sleep'):
+            with self.assertRaisesRegex(q.GateError,'launch_button: .*foreground'):
+                lab.wait(lambda n:q.tap_point(n,text='Chat with Grim'), stage='launch_button')
+
     def test_adb_install_status(self):
         for good in ['Success\n','Performing Streamed Install\nSuccess\n','Performing Push Install\r\nSuccess\r\n']:
             q.require_install_success(good)
@@ -66,7 +76,7 @@ class SyntheticSequenceTests(unittest.TestCase):
             def command(self, value):
                 self.command_value=value
                 if value.startswith('/remember'): self.saved=True
-            def wait(self, predicate):
+            def wait(self, predicate, *, stage):
                 if not self.saved: text=q.EMPTY_MEMORY
                 elif self.command_value.startswith('/remember'): text='Saved locally under lab. Use /forget lab to remove it.'
                 elif self.restarted and self.corrupt: text=q.EXPECTED_MEMORY.replace('blue teapot','red teapot')

@@ -60,13 +60,13 @@ def require_packages(output, *, installed):
 def require_focus(output):
     lines = [line.strip() for line in output.splitlines() if line.strip().startswith('mCurrentFocus=')]
     if len(lines) != 1 or re.fullmatch(r'mCurrentFocus=Window\{[^{}]* u0 ' + re.escape(COMPONENT) + r'\}', lines[0]) is None:
-        raise GateError('foreground is not the exact Grim Lab activity')
+        raise GateError('foreground is not the exact Grim Lab activity (focus rows='+str(len(lines))+')')
 
 
 def _node(nodes, *, text=None, cls=None):
     matches = [n for n in nodes if n.get('package') == PACKAGE and (text is None or n.get('text') == text) and (cls is None or n.get('class') == cls)]
     if len(matches) != 1 or matches[0].get('enabled') != 'true':
-        raise GateError('required unique, enabled lab UI element missing')
+        raise GateError('required unique, enabled lab UI element missing (matches='+str(len(matches))+', enabled='+str(sum(n.get('enabled')=='true' for n in matches))+')')
     return matches[0]
 
 
@@ -155,32 +155,40 @@ class Lab:
             raise GateError('invalid UI tree')
         return list(ET.fromstring(xml).iter('node'))
 
-    def wait(self, predicate, timeout=25):
+    def wait(self, predicate, timeout=25, *, stage):
         deadline=time.monotonic()+timeout
+        last_reason="no observation"
         while time.monotonic()<deadline:
             try:
                 return predicate(self.nodes())
-            except (GateError, ET.ParseError):
+            except GateError as e:
+                # GateError messages contain only fixed labels and numeric counts.
+                last_reason=str(e)
                 time.sleep(0.4)
-        raise GateError('timed out waiting for exact lab UI evidence')
+            except ET.ParseError:
+                last_reason='malformed UI XML'
+                time.sleep(0.4)
+            except subprocess.TimeoutExpired:
+                raise GateError(stage+': bounded ADB observation timed out') from None
+        raise GateError(stage+': timed out waiting for exact lab UI evidence: '+last_reason)
 
-    def tap(self,*,text=None,cls=None):
-        x,y=self.wait(lambda nodes:tap_point(nodes,text=text,cls=cls))
+    def tap(self,*,text=None,cls=None,stage):
+        x,y=self.wait(lambda nodes:tap_point(nodes,text=text,cls=cls),stage=stage)
         self.focus()
         self.device('shell','input','tap',str(x),str(y))
 
     def launch_grim(self):
         self.device('shell','am','start','-W','-n',COMPONENT,timeout=25)
-        self.tap(text='Chat with Grim')
-        self.wait(lambda n:_node(n,cls='android.widget.EditText'))
+        self.tap(text='Chat with Grim',stage='launch_button')
+        self.wait(lambda n:_node(n,cls='android.widget.EditText'),stage='chat_input_ready')
 
     def command(self,value):
         encoded={'/memory':'/memory','/remember lab = blue teapot':'/remember%slab%s=%sblue%steapot'}[value]
-        self.tap(cls='android.widget.EditText')
+        self.tap(cls='android.widget.EditText',stage='command_input')
         self.focus()
         self.device('shell','input','text',encoded)
-        self.wait(lambda n:_node(n,text=value,cls='android.widget.EditText'))
-        self.tap(text='Run locally')
+        self.wait(lambda n:_node(n,text=value,cls='android.widget.EditText'),stage='command_text_exact')
+        self.tap(text='Run locally',stage='local_submit')
 
     def stop(self):
         self.device('shell','am','force-stop',PACKAGE)
@@ -193,12 +201,12 @@ def run(lab, apk, asserted):
     lab.install(apk); asserted.append('verified_apk')
     lab.launch_grim()
     lab.command('/memory')
-    lab.wait(lambda n:_node(n,text=EMPTY_MEMORY)); asserted.append('initial_memory_empty')
+    lab.wait(lambda n:_node(n,text=EMPTY_MEMORY),stage='initial_memory'); asserted.append('initial_memory_empty')
     lab.command('/remember lab = blue teapot')
-    lab.wait(lambda n:_node(n,text='Saved locally under lab. Use /forget lab to remove it.')); asserted.append('save_acknowledged')
+    lab.wait(lambda n:_node(n,text='Saved locally under lab. Use /forget lab to remove it.'),stage='save_ack'); asserted.append('save_acknowledged')
     lab.stop(); asserted.append('process_stopped')
     lab.launch_grim(); lab.command('/memory')
-    lab.wait(assert_memory); asserted.append('restart_memory_exact')
+    lab.wait(assert_memory,stage='restart_memory'); asserted.append('restart_memory_exact')
     require_packages(lab.device('shell','pm','list','packages','-3'),installed=True)
     asserted.append('daily_app_absent')
 
