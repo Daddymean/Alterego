@@ -145,7 +145,8 @@ class Lab:
             raise GateError('installed APK digest mismatch')
 
     def focus(self):
-        require_focus(self.device('shell','dumpsys','window','windows'))
+        # API 35 DisplayContent.dump emits mCurrentFocus; dumpWindowsLocked does not.
+        require_focus(self.device('shell','dumpsys','window','displays'))
 
     def nodes(self):
         self.focus()

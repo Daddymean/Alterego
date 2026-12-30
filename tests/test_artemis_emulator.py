@@ -40,6 +40,15 @@ class EvidenceTests(unittest.TestCase):
         for bad in [[], [node('Run locally',pkg='other.app')], [node('Run locally',enabled='false')], [node('Run locally',bounds='[10,20][0,120]')], [node('Run locally'),node('Run locally')]]:
             with self.assertRaises(q.GateError): q.tap_point(bad,text='Run locally')
 
+    def test_focus_queries_android_15_display_dump(self):
+        lab=q.Lab('/unused')
+        expected='  mCurrentFocus=Window{1 u0 '+q.COMPONENT+'}'
+        with patch.object(lab, 'device', return_value=expected) as device:
+            lab.focus()
+            device.assert_called_once_with('shell','dumpsys','window','displays')
+        with patch.object(lab, 'device', return_value='mCurrentFocus=Window{1 u0 other/.MainActivity}'):
+            with self.assertRaises(q.GateError): lab.focus()
+
     def test_focus_fail_closed(self):
         q.require_focus('  mCurrentFocus=Window{1 u0 '+q.COMPONENT+'}')
         for bad in ['', 'mCurrentFocus=null', 'mCurrentFocus=Window{1 u0 com.other/.MainActivity}', 'mCurrentFocus=Window{1 u0 '+q.COMPONENT+'}\nmCurrentFocus=Window{2 u0 other/.MainActivity}']:
