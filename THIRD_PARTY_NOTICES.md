@@ -66,6 +66,16 @@ This repository (`Daddymean/Alterego`) incorporates clean-room adaptations and s
 - **Ported / Adapted Components:**
   - `firmware/watch-esp32s3/components/slate_cards/` — zero-malloc declarative config parser, provider-neutral bound state store, 410×502 tile layout geometry, encrypted BLE `0xC2` chunked transport, and LVGL 9 renderer (`slate_ui_lvgl.c`, built in `tools/watch-hud-sim/`).
 
+## xisnn/Rurea
+
+- **Upstream URL:** https://github.com/xisnn/Rurea
+- **Pinned Commit SHA:** `4b4c5f298baab9ab82a5c1df35f17967264c5302`
+- **License:** MIT License (`MIT`) — strictly clean-room architectural adaptations of `rurea-mobile/` action safety policy and offline WebGL2 portrait isolation.
+- **Explicit Exclusions:** Nothing was inspected or copied from `tools/sandbox/` (which bundles GPL-2.0/GPL-3.0/LGPL-3.0 sandbox utilities), and zero character `.webp`/Live2D rig artwork was copied.
+- **Ported / Adapted Components:**
+  - `app/src/main/java/com/example/data/guard/SensitiveActionGuard.kt` — three-tier agentic safety policy (`HARD_DENY` in all modes for payment/banking/wallet apps and gateways, password/OTP/CVV fields, security PIN keypads, zero-width/spaced disguised payment triggers, charge-bearing forms, self-UI writes, and unattended approval requests) + SHA-256 `ScreenSnapshotGuard` stale-screen binding.
+  - `app/src/main/java/com/example/ui/portrait/OfflineWebGl2Portrait.kt` and `app/src/main/assets/portrait/webgl2_portrait.html` — zero-network procedural WebGL2 companion portrait stage with strict offline CSP (`connect-src 'none'`, `default-src 'none'`) and blocked WebView network loads.
+
 ## Google LiteRT & LiteRT-LM
 
 - **Artifacts:** `com.google.ai.edge.litert:litert:2.4.2`, `com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.4.2`, `com.google.ai.edge.litertlm:litertlm-android:0.19.1`
