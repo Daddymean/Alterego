@@ -85,6 +85,42 @@ def assert_memory(nodes):
     _node(nodes, text=EXPECTED_MEMORY)
 
 
+# Fixed wrong expected value; this only inspects the same observed lab tree.
+WRONG_MEMORY = EXPECTED_MEMORY.replace('blue teapot', 'red teapot')
+
+
+def reject_wrong_memory(nodes):
+    assert_memory(nodes)  # An absent/malformed tree cannot count as rejection.
+    if any(n.get('package') == PACKAGE and n.get('text') == WRONG_MEMORY for n in nodes):
+        raise GateError('negative control: wrong memory text unexpectedly present')
+    try:
+        _node(nodes, text=WRONG_MEMORY)
+    except GateError:
+        return
+    raise GateError('negative control: wrong expected memory accepted')
+
+
+def negative_control_receipt(status):
+    if status not in ('pass', 'fail'):
+        raise GateError('invalid negative control status')
+    return {'schema':1,'mode':'deterministic_emulator_negative_control','revision':REVISION,
+            'artifact_id':ARTIFACT_ID,'apk_sha256':APK_SHA,'device_serial':SERIAL,
+            'case':'grim-lab-wrong-expected-memory','negative_control_status':status,
+            'artemis_engine':'not_run','release_eligible':False}
+
+
+def run_negative_control(lab):
+    require_packages(lab.device('shell','pm','list','packages','-3'),installed=True)
+    def positive_observation(nodes):
+        assert_memory(nodes)
+        return nodes
+
+    nodes=lab.wait(positive_observation,stage='negative_control_positive')
+    reject_wrong_memory(nodes)
+    require_packages(lab.device('shell','pm','list','packages','-3'),installed=True)
+    return negative_control_receipt('pass')
+
+
 def receipt(assertions, status):
     if (status not in ('pass','fail','not_run') or tuple(assertions) != ASSERTIONS[:len(assertions)] or (status == 'pass' and tuple(assertions) != ASSERTIONS)):
         raise GateError('invalid evidence sequence or incomplete pass')
@@ -278,6 +314,12 @@ def main():
         print(json.dumps(receipt(asserted,'fail' if asserted else 'not_run'),sort_keys=True))
         # Do not emit raw screen text, shell stderr, environment, or sensitive paths.
         print('QA baseline stopped: '+(str(e) if isinstance(e,GateError) else type(e).__name__))
+        return 1
+    try:
+        print(json.dumps(run_negative_control(lab),sort_keys=True))
+    except (GateError, OSError, subprocess.TimeoutExpired, ET.ParseError) as e:
+        print(json.dumps(negative_control_receipt('fail'),sort_keys=True))
+        print('QA negative control stopped: '+(str(e) if isinstance(e,GateError) else type(e).__name__))
         return 1
     if args.observer_python is not None:
         try:
