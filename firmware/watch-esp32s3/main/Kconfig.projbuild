@@ -59,6 +59,14 @@ config COMPANION_SLATE_WIFI_DIRECT
         Enable optional HTTP/WebSocket direct state injection for Slate cards.
         Disabled by default to preserve the BLE-only watch radio boundary.
 
+config COMPANION_VOICE_DIAL
+    bool "IMA ADPCM 0xA1 BLE mic codec & 410x502 radial voice/macro dial"
+    default y
+    help
+        Enable the portable C11 160-sample/86-byte IMA ADPCM codec, zero-malloc
+        PCM ring buffer, and 410x502 radial touch macro dial adapted from
+        yuheng-66/esp32-voice-dial (MIT), gated strictly on encrypted BLE links.
+
 choice COMPANION_WAKE_WORD_BACKEND
     prompt "Wake-word backend"
     default COMPANION_WAKE_WORD_NONE

@@ -12,6 +12,8 @@
 #include "gadgetbridge_ble.h"
 #include "slate_ble_transport.h"
 #include "slate_ui_lvgl.h"
+#include "voice_dial.h"
+#include "voice_dial_ui_lvgl.h"
 #include "watch_board_pins.h"
 #include "watch_power.h"
 
@@ -331,14 +333,36 @@ int main(int argc, char **argv)
     check(slate_ui_render_page(lv_screen_active(), &slate_rt), "slate page 2 stale rendered");
     uint64_t h6 = capture_scene(dir, "vsim_06_slate_page2_stale");
 
-    uint64_t hashes[6] = {h1, h2, h3, h4, h5, h6};
+    /* Scene 7: 410x502 radial voice/macro dial + IMA ADPCM 0xA1 BLE packet smoke */
+    vd_dial_state_t vdial;
+    vd_dial_init(&vdial);
+    vd_pcm_ring_t vring;
+    vd_pcm_ring_init(&vring);
+    vd_adpcm_state_t venc;
+    vd_adpcm_init(&venc);
+    int16_t tone[320];
+    for (size_t i = 0u; i < 320u; i++) tone[i] = (int16_t)((int32_t)(i % 32u) * 380 - 6000);
+    check(vd_pcm_ring_push(&vring, tone, 320u) == 320u, "voice dial PCM ring pushed 320 samples");
+    uint8_t adpcm_pkt[VD_ADPCM_PACKET_BYTES];
+    check(vd_pcm_ring_encode_next(&vring, &venc, true, adpcm_pkt) == VD_OK &&
+          vd_pcm_ring_encode_next(&vring, &venc, true, adpcm_pkt) == VD_OK,
+          "voice dial drained 2 encrypted 86B 0xA1 ADPCM packets");
+    check(vd_dial_on_touch(&vdial, (int16_t)VD_DIAL_CENTER_X, (int16_t)(VD_DIAL_CENTER_Y - 124), true),
+          "voice dial 12 o'clock PTT sector selected");
+    vd_macro_descriptor_t vdesc;
+    check(vd_dial_commit_macro(&vdial, true, &vdesc) == VD_OK && vdial.ptt_latched,
+          "voice dial PTT latched over encrypted BLE");
+    check(voice_dial_ui_render(lv_screen_active(), &vdial, venc.next_seq), "voice dial 410x502 LVGL rendered");
+    uint64_t h7 = capture_scene(dir, "vsim_07_voice_dial_adpcm");
+
+    uint64_t hashes[7] = {h1, h2, h3, h4, h5, h6, h7};
     bool all_distinct = true;
-    for (int i = 0; i < 6; i++) {
-        for (int j = i + 1; j < 6; j++) {
+    for (int i = 0; i < 7; i++) {
+        for (int j = i + 1; j < 7; j++) {
             if (hashes[i] == hashes[j]) all_distinct = false;
         }
     }
-    check(all_distinct, "all 6 virtual watch scenes pairwise distinct");
+    check(all_distinct, "all 7 virtual watch scenes pairwise distinct");
 
     printf("virtual watch sim: %d failures\n", s_failures);
     return s_failures == 0 ? 0 : 1;

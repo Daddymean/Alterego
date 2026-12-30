@@ -76,6 +76,15 @@ This repository (`Daddymean/Alterego`) incorporates clean-room adaptations and s
   - `app/src/main/java/com/example/data/guard/SensitiveActionGuard.kt` — three-tier agentic safety policy (`HARD_DENY` in all modes for payment/banking/wallet apps and gateways, password/OTP/CVV fields, security PIN keypads, zero-width/spaced disguised payment triggers, charge-bearing forms, self-UI writes, and unattended approval requests) + SHA-256 `ScreenSnapshotGuard` stale-screen binding.
   - `app/src/main/java/com/example/ui/portrait/OfflineWebGl2Portrait.kt` and `app/src/main/assets/portrait/webgl2_portrait.html` — zero-network procedural WebGL2 companion portrait stage with strict offline CSP (`connect-src 'none'`, `default-src 'none'`) and blocked WebView network loads.
 
+## yuheng-66/esp32-voice-dial
+
+- **Upstream URL:** https://github.com/yuheng-66/esp32-voice-dial
+- **Pinned Commit SHA:** `6d0e17cd49ae1d8894da49268cd5fd93ab81a9a8`
+- **License:** MIT License (`MIT`)
+- **Explicit Exclusions:** Zero 1.75" AMOLED board pinouts or PlatformIO/Arduino glue were copied (uses verified Waveshare 2.06 `watch_board_pins.h` only); `SpaceMonoVlw.h` and `assets/fonts/` (SIL OFL 1.1) were excluded.
+- **Ported / Adapted Components:**
+  - `firmware/watch-esp32s3/components/voice_dial/` — portable C11 160-sample/86-byte IMA ADPCM BLE mic packet codec (`0xA1` magic), zero-malloc SPSC PCM ring buffer, 410×502 radial touch voice/macro dial model with 6.5° hysteresis and encrypted-BLE link enforcement, and LVGL 9 virtual-watch renderer (`voice_dial_ui_lvgl.c`).
+
 ## Google LiteRT & LiteRT-LM
 
 - **Artifacts:** `com.google.ai.edge.litert:litert:2.4.2`, `com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.4.2`, `com.google.ai.edge.litertlm:litertlm-android:0.19.1`

@@ -92,6 +92,14 @@ done
   "$here/test_slate_cards.c" -lm -o "$build/test_slate_cards"
 "$build/test_slate_cards"
 
+"$cc" -std=c11 -Wall -Wextra -Werror -Wconversion -pedantic -O1 -g \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I "$here/../components/voice_dial/include" \
+  -I "$here/../components/watch_power/include" \
+  "$here/../components/voice_dial/voice_dial.c" \
+  "$here/test_voice_dial.c" -lm -o "$build/test_voice_dial"
+"$build/test_voice_dial"
+
 src="$root/app/src/main/java/com/example/data/companion"
 kotlin_srcs=("$src/CompanionEvent.kt" "$src/ble/CompanionBleProtocol.kt" "$src/ble/CompanionWireCodec.kt" "$here/kotlin/KotlinCrossCheck.kt")
 rm -rf "$build/kotlin"
