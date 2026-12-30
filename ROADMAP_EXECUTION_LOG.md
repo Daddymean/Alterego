@@ -68,9 +68,44 @@
 - `maven-central.storage-download.googleapis.com` returns `HTTP 403` (`Forbidden by Agent Access Policy`).
 - Exact base SHA `a154a853a9b30ae538c3fb77e0ec22b787400a97` is confirmed green on GitHub Actions (`android-verification.yml`, run `52183257987`). No test `@Config` annotations were modified.
 
+## Wave 2A — P1 Android (Alterego: Tensor TPU LiteRT-LM + Bellbird Offline TTS)
+
+### Approved Toolchains Installed (Linux VM)
+- Android NDK `ndk;27.2.12479018` under `/opt/android-sdk`
+- Rust `1.100.0` target `aarch64-linux-android`
+- `libsdl2-dev` (with `libpng-dev`) for Wave 3 Linux LVGL desktop/CI simulator
+- Pinned ESP-IDF `v5.5.2` (`/home/antigravity/esp/esp-idf`, exact commit `30aaf64524299d3bde422ca9a2848090d1bc5d0f`, `IDF_TOOLS_PATH=/home/antigravity/esp/esp-idf-tools`, `esp32s3` toolchain)
+
+### Atomic Commits (`roadmap/cross-project-dec29`)
+1. **`bedbc275b4c705c39a5faf5f90094606a5e96cd2`** — `feat(npu): add Tensor TPU LiteRT-LM bridge, AoT cache, and Parakeet recognizer`
+   - Upstream: `https://github.com/ultrapg/OpenFlow` @ `e5a8b3e53c2766a66c6c783e17470693965f8368` (`Apache-2.0`)
+   - Google Maven `runtimeOnly` deps: `com.google.ai.edge.litert:litert:2.4.2`, `litert-npu-runtime-google-tensor:2.4.2`, `com.google.ai.edge.litertlm:litertlm-android:0.19.1` (`runtimeOnly` avoids Kotlin `2.4.0` `.kotlin_module` metadata clash with Kotlin `2.2.10` while packaging DEX + native `.so` libraries; `minSdk = 24` preserved via `@RequiresApi(26)` guards).
+   - Explicitly handles OpenFlow's `SDK_INT >= 37` precompiled `Google_Tensor_G5` (`laguna`) gate with clean Android 16 (SDK 36) fallback to on-device JIT/AoT or GPU/CPU.
+   - Stripped Qualcomm QNN/Hexagon download tasks, `ai.desertant:*`, and duplicate ASR engines.
+2. **`d176aa1baa750b325ebb62ed8d6ecf49d2fd2d1c`** — `feat(tts): integrate Bellbird Ming 3.0 offline NPU bridge and offline-default TtsManager`
+   - Upstream: `https://github.com/keanji-x/bellbird` @ `d2a389d317dc7f3f4a6c4e63f7033520f82bb60f` (`Apache-2.0` — strictly `crates/` + `plugins/voice-plugin-litert/` / `plugins/common/`; zero code inspected or copied from PolyForm `bellbird/app/`).
+   - Added clean-room Rust C-ABI/JNI bridge (`native/bellbird-bridge/src/lib.rs`), `QTTS0001` header/CRC32 pack validator, `BellbirdMingTtsEngine`, non-exported offline `AlteregoTextToSpeechService`, and offline-default `TtsManager` routing (`allowCloudGeminiTts = false` by default; zero automatic cloud Gemini TTS calls; Bellbird Ming 3.0 when `.bbpack`/`.qtts` staged, Android `TextToSpeech` local fallback otherwise, cloud Gemini strictly opt-in).
+
+### Verification Log (Wave 2A)
+
+| UTC Timestamp | Command | Exit Code | Result Summary |
+| --- | --- | --- | --- |
+| `2026-12-30T02:37:46Z`–`02:40:58Z` | `bash gradlew --no-daemon --console=plain assembleDebug :app:testDebugUnitTest --tests 'com.example.data.npu.*'` + `unzip -l app/build/outputs/apk/debug/app-debug.apk \| rg 'libLiteRt\|liblitert'` | `0` | `BUILD SUCCESSFUL in 3m 11s`; `AotCacheManagerTest` `3/3`, `ParakeetLiteRtRecognizerTest` `3/3`, `TensorNpuPolicyTest` `5/5` (incl. `liteRtRuntimeClassesArePresentOnRuntimeClasspath`); APK packages `libLiteRt.so`, `libLiteRtCompilerPlugin_google_tensor.so`, `libLiteRtDispatch_GoogleTensor.so`, `liblitert_jni.so`, `liblitertlm_jni.so` |
+| `2026-12-30T02:42:48Z`–`02:43:02Z` | `g++ -std=c++17 -O2 -Wall -Wextra -Werror -Inative/bellbird-bridge/include native/bellbird-bridge/plugins/voice-plugin-litert/test_litert_plugin.cpp -o /tmp/test_litert_plugin && /tmp/test_litert_plugin && rm -f /tmp/test_litert_plugin` | `0` | `[ok] test_litert_plugin passed all assertions.` |
+| `2026-12-30T02:42:48Z`–`02:43:02Z` | `cargo test --manifest-path native/bellbird-bridge/Cargo.toml` | `0` | `3 passed; 0 failed` (0 warnings) |
+| `2026-12-30T02:42:48Z`–`02:43:02Z` | `bash native/bellbird-bridge/scripts/build_android_arm64.sh && file native/bellbird-bridge/target/aarch64-linux-android/release/libalterego_bellbird_jni.so` | `0` | `ELF 64-bit LSB shared object, ARM aarch64, version 1 (SYSV), dynamically linked, stripped` (`315K`) |
+| `2026-12-30T02:42:48Z`–`02:43:02Z` | `bash firmware/watch-esp32s3/host_test/run_host_tests.sh` | `0` | All C host checks passed (`downlink`: 149, `main.c`: 19, boot/pair scenarios: 19, `board_lab_model`: 12, `downlink scope`: 159, `companion_protocol`: 1612); Kotlin cross-check skipped (`kotlinc` absent) |
+| `2026-12-30T02:43:09Z`–`02:45:50Z` | `bash gradlew --no-daemon --console=plain assembleDebug :app:testDebugUnitTest --tests 'com.example.data.npu.*' --tests 'com.example.data.tts.*'` | `0` | `BUILD SUCCESSFUL in 2m 40s`; `AotCacheManagerTest` `3/3`, `ParakeetLiteRtRecognizerTest` `3/3`, `TensorNpuPolicyTest` `5/5`, `TtsOfflineRoutingTest` `5/5` (`0 skipped, 0 failures, 0 errors`) |
+| `2026-12-30T02:46:00Z`–`02:46:44Z` | `bash gradlew --no-daemon --console=plain :app:testDebugUnitTest --tests 'com.example.ExampleRobolectricTest' --tests 'com.example.MainActivityStartupTest'` | `0` | `BUILD SUCCESSFUL in 44s`; `ExampleRobolectricTest` `24/24`, `MainActivityStartupTest` `4/4` (`0 skipped, 0 failures, 0 errors`) |
+
+*(Deferred per user confirmation `1`: `CompanionBlePermissionsTest` requires Robolectric SDK 14 jar blocked by external Maven Central HTTP 429 in this VM; run on CI or after quota window.)*
+
 ## Windows-Host Verification Checklist (Decision 4)
 
 - [ ] Physical Pixel 10 Pro ADB / ARTEMIS live smoke runs (Wave 1 scripts; `/review`, `/memory off`, `/stats`).
-- [ ] Physical Pixel 10 Pro on-device Tensor G5 (`laguna`) LiteRT / Bellbird Ming 3.0 `.bbpack` voice checks (Wave 2).
+- [ ] Physical Pixel 10 Pro on-device Tensor G5 (`laguna`) LiteRT / Bellbird Ming 3.0 `.bbpack` voice checks (Wave 2):
+  1. Run `bash native/bellbird-bridge/scripts/build_android_arm64.sh` and stage `libalterego_bellbird_jni.so` into `app/src/main/jniLibs/arm64-v8a/libalterego_bellbird_jni.so` (alongside device-verified signed Ming 3.0 `.bbpack`/`.qtts` weights in `noBackupFilesDir/bellbird_models/`).
+  2. Stage the single quantized Parakeet TDT 0.6B v3 LiteRT model into `noBackupFilesDir` and verify `AotCacheManager` writes/reuses the Tensor G5 AoT cache (`SDK_INT == 36` on-device JIT/AoT or GPU/CPU fallback vs `SDK_INT >= 37` precompiled path).
+  3. Confirm airplane-mode / zero-cloud speech playback uses Bellbird Ming 3.0 (or Android `TextToSpeech` fallback when `.bbpack` is absent) and never issues Gemini cloud TTS requests unless explicitly opted in.
 - [ ] Physical Waveshare ESP32-S3-Touch-AMOLED-2.06 bench checks (do not flash without explicit approval; Wave 3).
 - [ ] Local Windows/ZFS Sovereign Soul (`pdfctx`) verification (Wave 4 blueprint).
