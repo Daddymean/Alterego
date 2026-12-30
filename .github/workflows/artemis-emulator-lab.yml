@@ -1,0 +1,74 @@
+name: ARTEMIS deterministic lab
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/artemis-emulator-lab.yml'
+      - 'tools/artemis_emulator.py'
+      - 'tools/artemis_emulator_run.sh'
+      - 'tests/test_artemis_emulator.py'
+  workflow_dispatch:
+    inputs:
+      free_capacity_verified:
+        description: 'Confirmed included runner capacity and no charge'
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: artemis-lab
+  cancel-in-progress: false
+jobs:
+  grim-lab:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.free_capacity_verified == true) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Daddymean/Alterego' &&
+      github.event.pull_request.head.ref == 'qa/artemis-deterministic-emulator-20261229')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Host assertions
+        run: python3 -m unittest discover -s tests -p test_artemis_emulator.py -v
+      - name: Fetch pinned same-repository lab artifact (no secrets persisted)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/artemis-qa"
+          gh api repos/Daddymean/Alterego/actions/artifacts/17893288649/zip > "$RUNNER_TEMP/artemis-qa/lab.zip"
+          echo '670827d6cbf68379ca268c0069f1c861a0945af510968fde3376634ee51f9fa0  '"$RUNNER_TEMP/artemis-qa/lab.zip" | sha256sum -c -
+      - name: Prepare disposable Android emulator
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          test -c /dev/kvm
+          sudo -n chmod a+rw /dev/kvm
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platform-tools' 'emulator' 'system-images;android-35;default;x86_64'
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/artemis-qa/avd"
+          mkdir -p "$ANDROID_AVD_HOME" "$RUNNER_TEMP/artemis-qa/home"
+          printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --force --name artemis-lab --package 'system-images;android-35;default;x86_64'
+          for component in emulator platform-tools system-images/android-35/default/x86_64; do
+            grep -E '^(Pkg.Revision|AndroidVersion.ApiLevel|SystemImage.Abi)=' "$sdk/$component/source.properties" || true
+          done
+      - name: Run deterministic lab within isolated namespace
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          lab="$RUNNER_TEMP/artemis-qa"
+          ns="artemis-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          sudo -n ip netns add "$ns"
+          cleanup() { sudo -n ip netns pids "$ns" | xargs -r sudo -n kill || true; sudo -n ip netns del "$ns" || true; }
+          trap cleanup EXIT
+          sudo -n ip netns exec "$ns" ip link set lo up
+          # Begin with an empty environment. No provider keys, GH token, proxy or remote ADB.
+          sudo -n ip netns exec "$ns" runuser -u "$(id -un)" -- env -i \
+            PATH=/usr/bin:/bin HOME="$lab/home" ANDROID_SDK_ROOT="$sdk" \
+            ANDROID_AVD_HOME="$lab/avd" QA_ARCHIVE="$lab/lab.zip" QA_APK="$lab/lab.apk" \
+            QA_PYTHON="$(command -v python3)" \
+            timeout --kill-after=15s 8m bash tools/artemis_emulator_run.sh | tee "$lab/receipt.txt"
+          cat "$lab/receipt.txt" >> "$GITHUB_STEP_SUMMARY"
