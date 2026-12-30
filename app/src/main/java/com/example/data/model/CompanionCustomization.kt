@@ -169,9 +169,25 @@ data class GeminiVoiceOption(
 }
 
 object CompanionVoiceHelper {
+    const val BELLBIRD_PREFIX = "bellbird:"
+    const val DEFAULT_BELLBIRD_VOICE_ID = "ming-3.0-default"
+    const val DEFAULT_OFFLINE_VOICE_KEY = "${BELLBIRD_PREFIX}${DEFAULT_BELLBIRD_VOICE_ID}"
     const val GEMINI_PREFIX = "gemini:"
     const val DEFAULT_GEMINI_VOICE_ID = "Algenib"
     const val DEFAULT_GEMINI_VOICE_KEY = "${GEMINI_PREFIX}Algenib"
+
+    fun isBellbirdVoice(voiceKey: String?): Boolean =
+        voiceKey?.startsWith(BELLBIRD_PREFIX, ignoreCase = true) == true
+
+    fun extractBellbirdVoiceId(voiceKey: String?): String {
+        if (voiceKey.isNullOrBlank()) return DEFAULT_BELLBIRD_VOICE_ID
+        val stripped = if (isBellbirdVoice(voiceKey)) {
+            voiceKey.substring(BELLBIRD_PREFIX.length).trim()
+        } else {
+            voiceKey.trim()
+        }
+        return stripped.ifBlank { DEFAULT_BELLBIRD_VOICE_ID }
+    }
 
     fun isGeminiVoice(voiceKey: String?): Boolean =
         voiceKey?.startsWith(GEMINI_PREFIX, ignoreCase = true) == true
@@ -189,6 +205,9 @@ object CompanionVoiceHelper {
 
     fun displayVoiceLabel(voiceKey: String?): String {
         if (voiceKey.isNullOrBlank()) return "System Default TTS"
+        if (isBellbirdVoice(voiceKey)) {
+            return "Bellbird Ming 3.0 • ${extractBellbirdVoiceId(voiceKey)}"
+        }
         if (isGeminiVoice(voiceKey)) {
             val found = findGeminiVoice(voiceKey)
             return if (found != null) "Gemini • ${found.voiceId} (${found.timbre})"

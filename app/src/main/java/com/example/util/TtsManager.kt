@@ -10,6 +10,10 @@ import android.speech.tts.Voice
 import android.util.Log
 import com.example.data.model.CompanionVoiceHelper
 import com.example.data.model.geminiVoiceCatalog
+import com.example.data.tts.BellbirdMingTtsEngine
+import com.example.data.tts.LocalTtsBackend
+import com.example.data.tts.TtsRouteTarget
+import com.example.data.tts.TtsRoutingPolicy
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -56,22 +60,27 @@ sealed interface VoicePlaybackUiState {
     data class Error(val message: String) : VoicePlaybackUiState
 }
 
-class TtsManager(context: Context) : TextToSpeech.OnInitListener {
+class TtsManager(
+    context: Context,
+    private val bellbirdEngine: LocalTtsBackend = BellbirdMingTtsEngine(context.applicationContext),
+    cloudGeminiOptIn: Boolean = false
+) : TextToSpeech.OnInitListener {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var activeGeminiJob: Job? = null
+    private var activePlaybackJob: Job? = null
     private var activeAudioTrack: AudioTrack? = null
     private val geminiModelCache = mutableMapOf<String, GenerativeModel>()
 
     private var tts: TextToSpeech? = try {
         TextToSpeech(context.applicationContext, this)
     } catch (e: Throwable) {
-        Log.w(TAG, "TextToSpeech init unavailable: ${e.message}")
+        Log.w(TAG, "TextToSpeech init unavailable: ${e::class.simpleName}")
         null
     }
 
     private var isSystemTtsInitialized = false
-    private var activeVoiceName: String = CompanionVoiceHelper.DEFAULT_GEMINI_VOICE_KEY
+    private var allowCloudGeminiTts: Boolean = cloudGeminiOptIn
+    private var activeVoiceName: String = CompanionVoiceHelper.DEFAULT_OFFLINE_VOICE_KEY
     private var activePitch: Float = 1.0f
     private var activeSpeed: Float = 0.95f
     private var activeArchetypeNote: String = "Candid, reflective companion"
@@ -102,7 +111,10 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                 tts?.setPitch(activePitch)
                 installUtteranceListener()
                 refreshAvailableVoices()
-                if (!CompanionVoiceHelper.isGeminiVoice(activeVoiceName) && activeVoiceName.isNotBlank()) {
+                if (!CompanionVoiceHelper.isGeminiVoice(activeVoiceName) &&
+                    !CompanionVoiceHelper.isBellbirdVoice(activeVoiceName) &&
+                    activeVoiceName.isNotBlank()
+                ) {
                     applySystemVoiceSelection(activeVoiceName)
                 }
             }
@@ -195,6 +207,14 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         }
     }
 
+    fun setCloudGeminiOptIn(enabled: Boolean) {
+        allowCloudGeminiTts = enabled
+    }
+
+    fun isCloudGeminiOptInEnabled(): Boolean = allowCloudGeminiTts
+
+    fun isBellbirdPackReady(): Boolean = bellbirdEngine.isPackReady()
+
     fun applyVoiceConfig(
         voiceName: String,
         pitch: Float,
@@ -208,7 +228,9 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         if (isSystemTtsInitialized) {
             tts?.setPitch(activePitch)
             tts?.setSpeechRate(activeSpeed)
-            if (!CompanionVoiceHelper.isGeminiVoice(voiceName)) {
+            if (!CompanionVoiceHelper.isGeminiVoice(voiceName) &&
+                !CompanionVoiceHelper.isBellbirdVoice(voiceName)
+            ) {
                 applySystemVoiceSelection(voiceName)
             }
         }
@@ -225,7 +247,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                 tts?.voice = match
             }
         } catch (e: Throwable) {
-            Log.w(TAG, "Failed to apply system voice $voiceName: ${e.message}")
+            Log.w(TAG, "Failed to apply system voice: ${e::class.simpleName}")
         }
     }
 
@@ -241,10 +263,23 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         val clampedPitch = pitch.coerceIn(0.6f, 1.5f)
         val clampedSpeed = speed.coerceIn(0.7f, 1.5f)
 
-        if (CompanionVoiceHelper.isGeminiVoice(voiceName)) {
-            speakWithGeminiNeuralVoice(text, voiceName, clampedPitch, clampedSpeed)
-        } else {
-            speakWithSystemTts(text, voiceName, clampedPitch, clampedSpeed)
+        val decision = TtsRoutingPolicy.resolve(
+            requestedVoiceKey = voiceName,
+            allowCloudGeminiTts = allowCloudGeminiTts,
+            bellbirdPackReady = bellbirdEngine.isPackReady()
+        )
+        when (decision.target) {
+            TtsRouteTarget.BELLBIRD_MING_NPU -> {
+                speakWithBellbirdOfflineVoice(text, decision.effectiveVoiceKey, clampedPitch, clampedSpeed)
+            }
+
+            TtsRouteTarget.SYSTEM_LOCAL_TTS -> {
+                speakWithSystemTts(text, decision.effectiveVoiceKey, clampedPitch, clampedSpeed)
+            }
+
+            TtsRouteTarget.CLOUD_GEMINI_OPT_IN -> {
+                speakWithGeminiNeuralVoice(text, decision.effectiveVoiceKey, clampedPitch, clampedSpeed)
+            }
         }
     }
 
@@ -253,6 +288,79 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         stop()
         clearError()
         speakWithSystemTts(text, "", pitch.coerceIn(0.6f, 1.5f), speed.coerceIn(0.7f, 1.5f))
+    }
+
+    private fun speakWithBellbirdOfflineVoice(
+        text: String,
+        voiceKey: String,
+        pitch: Float,
+        speed: Float
+    ) {
+        val voiceLabel = CompanionVoiceHelper.displayVoiceLabel(voiceKey)
+        activePlaybackJob = scope.launch {
+            var track: AudioTrack? = null
+            var receivedAudio = false
+            var shouldFallbackToSystem = false
+            try {
+                _isSynthesizing.value = true
+                _isSpeaking.value = true
+                _voiceUiState.value = VoicePlaybackUiState.Synthesizing(voiceLabel)
+
+                val result = bellbirdEngine.synthesizeStream(
+                    text = text,
+                    voiceId = voiceKey,
+                    speechRate = speed
+                ) { chunk, length ->
+                    if (!isActive || length <= 0) return@synthesizeStream
+                    if (!receivedAudio) {
+                        receivedAudio = true
+                        _isSynthesizing.value = false
+                        _voiceUiState.value = VoicePlaybackUiState.Speaking(
+                            voiceLabel = voiceLabel,
+                            isNeuralGemini = false
+                        )
+                        track = createStreamingAudioTrack()
+                        activeAudioTrack = track
+                        track?.play()
+                    }
+                    val slice = if (length == chunk.size) chunk else chunk.copyOf(length)
+                    writePcmToTrack(track, slice)
+                }
+
+                if (result.isFailure || !receivedAudio) {
+                    val reason = result.exceptionOrNull()?.javaClass?.simpleName ?: "EmptyAudio"
+                    Log.w(TAG, "Bellbird offline TTS unavailable ($reason); falling back to system TTS")
+                    shouldFallbackToSystem = isActive
+                } else {
+                    _voiceUiState.value = VoicePlaybackUiState.Idle
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Bellbird offline TTS failed (${e::class.simpleName}); falling back to system TTS")
+                shouldFallbackToSystem = isActive
+            } finally {
+                try {
+                    track?.stop()
+                    track?.release()
+                } catch (_: Throwable) {
+                }
+                if (activeAudioTrack === track) {
+                    activeAudioTrack = null
+                }
+                _isSynthesizing.value = false
+                _isSpeaking.value = false
+                if (!shouldFallbackToSystem &&
+                    (_voiceUiState.value is VoicePlaybackUiState.Speaking ||
+                        _voiceUiState.value is VoicePlaybackUiState.Synthesizing)
+                ) {
+                    _voiceUiState.value = VoicePlaybackUiState.Idle
+                }
+            }
+            if (shouldFallbackToSystem && isActive) {
+                speakWithSystemTts(text, "", pitch, speed)
+            }
+        }
     }
 
     @OptIn(PublicPreviewAPI::class)
@@ -284,7 +392,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         val voiceMeta = geminiVoiceCatalog.firstOrNull { it.voiceId.equals(voiceId, ignoreCase = true) }
         val voiceLabel = "Gemini • $voiceId"
 
-        activeGeminiJob = scope.launch {
+        activePlaybackJob = scope.launch {
             var track: AudioTrack? = null
             var receivedAudio = false
             try {
@@ -456,8 +564,9 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
     }
 
     fun stop() {
-        activeGeminiJob?.cancel()
-        activeGeminiJob = null
+        activePlaybackJob?.cancel()
+        activePlaybackJob = null
+        bellbirdEngine.cancelActive()
         try {
             activeAudioTrack?.pause()
             activeAudioTrack?.flush()

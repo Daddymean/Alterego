@@ -13,6 +13,20 @@ This repository (`Daddymean/Alterego`) incorporates clean-room adaptations and s
   - `app/src/main/java/com/example/data/npu/ParakeetLiteRtRecognizer.kt` — Single on-device Parakeet TDT 0.6B v3 LiteRT 5s/2s sliding-window recognizer and normalized suffix-prefix seam merger.
 - **Explicit Exclusions:** All Qualcomm QNN/Hexagon Gradle download tasks, `ai.desertant:*`, Whisper, Canary, Cohere, ONNX Runtime, Nemotron, and Llama-Hexagon code were stripped.
 
+## keanji-x/bellbird
+
+- **Upstream URL:** https://github.com/keanji-x/bellbird
+- **Pinned Commit SHA:** `d2a389d317dc7f3f4a6c4e63f7033520f82bb60f`
+- **License:** Apache License 2.0 (`Apache-2.0`) — strictly `crates/` and `plugins/voice-plugin-litert/` / `plugins/common/` only.
+- **Explicit Exclusion:** Nothing was inspected or copied from `bellbird/app/` (which is PolyForm Noncommercial 1.0.0).
+- **Ported / Adapted Components:**
+  - `native/bellbird-bridge/include/voice_engine.h` (from `crates/voice-contract/include/voice_engine.h`)
+  - `native/bellbird-bridge/include/voice_accel_plugin.h` (from `crates/voice-hal/include/voice_accel_plugin.h`)
+  - `native/bellbird-bridge/plugins/common/cache_identity.h`
+  - `native/bellbird-bridge/plugins/voice-plugin-litert/{litert_plan.h,voice_plugin_litert.cpp,test_litert_plugin.cpp,build.sh}`
+  - `native/bellbird-bridge/src/lib.rs` — clean-room zero-dependency Rust C-ABI/JNI bridge matching `voice_engine.h` and `QTTS0001` header verification (`crates/voice-runtime/src/package.rs`).
+  - `app/src/main/java/com/example/data/tts/{LocalTtsBackend.kt,BellbirdPackValidator.kt,BellbirdNativeBridge.kt,BellbirdMingTtsEngine.kt,AlteregoTextToSpeechService.kt}` — clean-room Kotlin wrapper, `QTTS0001` validator, and offline-only `TextToSpeechService`.
+
 ## Google LiteRT & LiteRT-LM
 
 - **Artifacts:** `com.google.ai.edge.litert:litert:2.4.2`, `com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.4.2`, `com.google.ai.edge.litertlm:litertlm-android:0.19.1`

@@ -1,0 +1,1796 @@
+// Pure C++17 reflection, validation, target classification, and manifest
+// verification helpers for Bellbird's experimental LiteRT ABI v3 plugin.
+// Zero LiteRT link dependency so unit tests execute cleanly on host.
+#pragma once
+
+#include "../common/cache_identity.h"
+#include "voice_accel_plugin.h"
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace voice_litert {
+
+inline constexpr uint32_t kMaxBatch = 4u;
+inline constexpr char kBackendId[] = "litert";
+inline constexpr char kTargetNpu[] = "litert:npu";
+inline constexpr char kTargetGpu[] = "litert:gpu";
+inline constexpr char kTargetCpu[] = "litert:cpu";
+inline constexpr char kMediatekOpaqueOptionsId[] = "mediatek";
+inline constexpr char kMediatekDisableGetSupportedOpsToml[] =
+    "use_get_supported_operations = false\n";
+
+inline constexpr const char* kMtkNeuronAdapterCandidates[] = {
+    "libneuronusdk_adapter.mtk.so",
+    "libneuron_adapter_mgvi.so",
+    "libneuronusdk_adapter.10.mtk.so",
+    "libneuronusdk_adapter.9.mtk.so",
+    "libneuronusdk_adapter.8.mtk.so",
+    "libneuron_adapter.so",
+    "libneuronusdk_adapter.so",
+};
+
+inline constexpr const char* kGoogleTensorLibCandidates[] = {
+    "libedgetpu.so",
+    "libedgetpu_client.google.so",
+    "libdarwinn_runtime.so",
+    "libgoogle_tensor_tpu.so",
+};
+
+inline constexpr char kMtkDispatchLib[] = "libLiteRtDispatch_MediaTek.so";
+inline constexpr char kMtkCompilerPluginLib[] = "libLiteRtCompilerPlugin_MediaTek.so";
+inline constexpr char kGoogleTensorDispatchLib[] = "libLiteRtDispatch_GoogleTensor.so";
+inline constexpr char kGoogleTensorCompilerPluginLib[] = "libLiteRtCompilerPlugin_google_tensor.so";
+
+enum class NpuVendor {
+    None,
+    MediaTek,
+    GoogleTensor,
+};
+
+inline const char* vendor_slug(NpuVendor vendor) noexcept {
+    switch (vendor) {
+        case NpuVendor::MediaTek:
+            return "mtk";
+        case NpuVendor::GoogleTensor:
+            return "google_tensor";
+        case NpuVendor::None:
+            return "";
+    }
+    return "";
+}
+
+inline const char* vendor_dispatch_lib_name(NpuVendor vendor) noexcept {
+    switch (vendor) {
+        case NpuVendor::MediaTek:
+            return kMtkDispatchLib;
+        case NpuVendor::GoogleTensor:
+            return kGoogleTensorDispatchLib;
+        case NpuVendor::None:
+            return nullptr;
+    }
+    return nullptr;
+}
+
+inline const char* vendor_compiler_plugin_lib_name(NpuVendor vendor) noexcept {
+    switch (vendor) {
+        case NpuVendor::MediaTek:
+            return kMtkCompilerPluginLib;
+        case NpuVendor::GoogleTensor:
+            return kGoogleTensorCompilerPluginLib;
+        case NpuVendor::None:
+            return nullptr;
+    }
+    return nullptr;
+}
+
+inline bool is_litert_vendor_plugin_filename(const std::string& name) {
+    constexpr const char kDispatchPrefix[] = "libLiteRtDispatch_";
+    constexpr size_t kDispatchPrefixLen = sizeof(kDispatchPrefix) - 1u;
+    constexpr const char kCompilerPrefix[] = "libLiteRtCompilerPlugin_";
+    constexpr size_t kCompilerPrefixLen = sizeof(kCompilerPrefix) - 1u;
+    constexpr const char kSoSuffix[] = ".so";
+    constexpr size_t kSoSuffixLen = sizeof(kSoSuffix) - 1u;
+
+    const bool starts_dispatch =
+        name.size() >= kDispatchPrefixLen + kSoSuffixLen &&
+        name.compare(0, kDispatchPrefixLen, kDispatchPrefix) == 0;
+    const bool starts_compiler =
+        name.size() >= kCompilerPrefixLen + kSoSuffixLen &&
+        name.compare(0, kCompilerPrefixLen, kCompilerPrefix) == 0;
+    if (!starts_dispatch && !starts_compiler) {
+        return false;
+    }
+    return name.compare(name.size() - kSoSuffixLen, kSoSuffixLen, kSoSuffix) == 0;
+}
+
+enum class TargetKind {
+    AutoSelfProbe,
+    Npu,
+    Gpu,
+    Cpu,
+    Unsupported,
+};
+
+inline TargetKind classify_litert_target_tag(const char* raw_tag) {
+    if (raw_tag == nullptr || raw_tag[0] == '\0') {
+        return TargetKind::AutoSelfProbe;
+    }
+    if (std::strcmp(raw_tag, kTargetNpu) == 0) {
+        return TargetKind::Npu;
+    }
+    if (std::strcmp(raw_tag, kTargetGpu) == 0) {
+        return TargetKind::Gpu;
+    }
+    if (std::strcmp(raw_tag, kTargetCpu) == 0) {
+        return TargetKind::Cpu;
+    }
+    return TargetKind::Unsupported;
+}
+
+// Host-only CPU escape hatch for numeric SNR tests and `voice-cli verify-plugin --execute`.
+// Unconditionally forbidden on Android.
+inline bool is_litert_cpu_allowed(bool is_android, const char* env_allow_cpu) {
+    return !is_android && env_allow_cpu != nullptr && std::strcmp(env_allow_cpu, "1") == 0;
+}
+
+// Compute the `kLiteRtEnvOptionTagAutoRegisterAccelerators` bitmask for an explicit target so
+// `litert:npu` does not auto-register GPU/OpenCL or CPU accelerators (and vice versa).
+inline constexpr uint32_t auto_register_accelerators_mask(
+    TargetKind kind,
+    uint32_t   npu_bit,
+    uint32_t   gpu_bit,
+    uint32_t   cpu_bit
+) noexcept {
+    switch (kind) {
+        case TargetKind::Npu:
+            return npu_bit;
+        case TargetKind::Gpu:
+            return gpu_bit;
+        case TargetKind::Cpu:
+            return cpu_bit;
+        case TargetKind::AutoSelfProbe:
+        case TargetKind::Unsupported:
+            return 0u;
+    }
+    return 0u;
+}
+
+// Disable MediaTek `NeuronCompilation_getSupportedOperations` to avoid a
+// NULL-dereference SIGSEGV observed on Dimensity 9400 / Android 16 (LiteRT 2.5.0).
+inline const char* mediatek_compile_options_toml(
+    TargetKind kind,
+    bool       mtk_npu_ready
+) noexcept {
+    if (kind == TargetKind::Npu && mtk_npu_ready) {
+        return kMediatekDisableGetSupportedOpsToml;
+    }
+    return nullptr;
+}
+
+inline bool is_safe_subgraph_id(const std::string& id) {
+    if (id.empty() || id.size() > 128 || id[0] == '.' || id.find("..") != std::string::npos) {
+        return false;
+    }
+    for (unsigned char c : id) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+inline bool all_finite_f32(const float* data, size_t count) {
+    if (count > 0 && data == nullptr) return false;
+    for (size_t i = 0; i < count; ++i) {
+        if (!std::isfinite(data[i])) return false;
+    }
+    return true;
+}
+
+struct TensorDesc {
+    std::string          name;
+    bool                 is_float32 = false;
+    std::vector<int64_t> shape;
+};
+
+struct StatelessSlot {
+    std::string          name;
+    std::vector<int64_t> shape;
+    size_t               numel = 0u;
+    bool                 batched = false;
+};
+
+struct StatelessPlan {
+    uint32_t                   static_batch = 1u;
+    std::vector<StatelessSlot> inputs;
+    std::vector<StatelessSlot> outputs;
+};
+
+inline bool checked_shape_numel(const std::vector<int64_t>& shape, size_t* out_numel) {
+    if (out_numel == nullptr || shape.empty()) {
+        return false;
+    }
+    size_t total = 1u;
+    for (int64_t d : shape) {
+        if (d <= 0 ||
+            static_cast<uint64_t>(d) > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max())) {
+            return false;
+        }
+        const size_t du = static_cast<size_t>(d);
+        if (total > std::numeric_limits<size_t>::max() / du) {
+            return false;
+        }
+        total *= du;
+    }
+    *out_numel = total;
+    return true;
+}
+
+inline bool validate_perf_hint(uint32_t perf_hint, std::string* err_out) {
+    if (perf_hint > VOICE_PERF_ECO) {
+        if (err_out) {
+            *err_out = "invalid perf_hint=" + std::to_string(perf_hint) +
+                       " (expected 0.." + std::to_string(VOICE_PERF_ECO) + ")";
+        }
+        return false;
+    }
+    return true;
+}
+
+inline bool validate_stateless_run_params(
+    const VoiceAccelRunParams* params,
+    std::string*               err_out
+) {
+    if (params == nullptr) {
+        if (err_out) *err_out = "params is NULL";
+        return false;
+    }
+    if (params->flags != 0u ||
+        params->reserved[0] != 0u || params->reserved[1] != 0u ||
+        params->reserved[2] != 0u || params->reserved[3] != 0u) {
+        if (err_out) *err_out = "params.flags and params.reserved must be 0";
+        return false;
+    }
+    if (!validate_perf_hint(params->perf_hint, err_out)) {
+        return false;
+    }
+    if (params->seq_pos != 0u) {
+        if (err_out) {
+            *err_out = "stateless plugin requires params.seq_pos == 0 (got " +
+                       std::to_string(params->seq_pos) + ")";
+        }
+        return false;
+    }
+    return true;
+}
+
+inline bool build_stateless_plan(
+    const std::vector<TensorDesc>& inputs,
+    const std::vector<TensorDesc>& outputs,
+    uint32_t                       max_batch,
+    StatelessPlan*                 out_plan,
+    std::string*                   err_out
+) {
+    if (out_plan == nullptr) {
+        if (err_out) *err_out = "build_stateless_plan: NULL out_plan";
+        return false;
+    }
+    if (max_batch == 0u) {
+        if (err_out) *err_out = "build_stateless_plan: max_batch must be >= 1";
+        return false;
+    }
+    if (inputs.empty() || outputs.empty()) {
+        if (err_out) *err_out = "build_stateless_plan: graph must have at least 1 input and 1 output";
+        return false;
+    }
+
+    auto validate_side = [&](const std::vector<TensorDesc>& descs,
+                             const char* side,
+                             std::vector<StatelessSlot>* dst) -> bool {
+        dst->clear();
+        dst->reserve(descs.size());
+        for (size_t i = 0; i < descs.size(); ++i) {
+            const auto& d = descs[i];
+            if (d.name.empty()) {
+                if (err_out) *err_out = std::string("empty ") + side + " tensor name";
+                return false;
+            }
+            for (size_t j = 0; j < i; ++j) {
+                if (descs[j].name == d.name) {
+                    if (err_out) *err_out = std::string("duplicate ") + side + " tensor '" + d.name + "'";
+                    return false;
+                }
+            }
+            if (!d.is_float32) {
+                if (err_out) *err_out = std::string(side) + " tensor '" + d.name + "' must be float32";
+                return false;
+            }
+            if (d.shape.empty() || d.shape.size() > 4u) {
+                if (err_out) {
+                    *err_out = std::string(side) + " tensor '" + d.name + "' rank=" +
+                               std::to_string(d.shape.size()) + " out of range [1, 4]";
+                }
+                return false;
+            }
+            size_t numel = 0u;
+            if (!checked_shape_numel(d.shape, &numel)) {
+                if (err_out) {
+                    *err_out = std::string(side) + " tensor '" + d.name +
+                               "' has dynamic, zero, or overflowing shape";
+                }
+                return false;
+            }
+            StatelessSlot slot;
+            slot.name = d.name;
+            slot.shape = d.shape;
+            slot.numel = numel;
+            slot.batched = false;
+            dst->push_back(std::move(slot));
+        }
+        return true;
+    };
+
+    StatelessPlan plan;
+    if (!validate_side(inputs, "input", &plan.inputs) ||
+        !validate_side(outputs, "output", &plan.outputs)) {
+        return false;
+    }
+
+    // Require matching batch evidence on BOTH inputs and outputs.
+    int64_t shared_batch = 0;
+    bool batch_uniform = true;
+    bool has_in_batch = false;
+    bool has_out_batch = false;
+    auto inspect_batch = [&](const std::vector<StatelessSlot>& slots, bool* seen_side) {
+        for (const auto& s : slots) {
+            if (s.shape.size() >= 2u && s.shape[0] > 1) {
+                *seen_side = true;
+                if (shared_batch == 0) {
+                    shared_batch = s.shape[0];
+                } else if (shared_batch != s.shape[0]) {
+                    batch_uniform = false;
+                }
+            }
+        }
+    };
+    inspect_batch(plan.inputs, &has_in_batch);
+    inspect_batch(plan.outputs, &has_out_batch);
+
+    if (has_in_batch && has_out_batch && batch_uniform &&
+        shared_batch >= 2 && shared_batch <= static_cast<int64_t>(max_batch)) {
+        plan.static_batch = static_cast<uint32_t>(shared_batch);
+        for (auto& s : plan.inputs) {
+            s.batched = (s.shape.size() >= 2u && s.shape[0] == shared_batch);
+        }
+        for (auto& s : plan.outputs) {
+            s.batched = (s.shape.size() >= 2u && s.shape[0] == shared_batch);
+        }
+    } else {
+        plan.static_batch = 1u;
+    }
+
+    *out_plan = std::move(plan);
+    return true;
+}
+
+namespace detail {
+
+template <typename Desc>
+inline bool match_side(
+    const std::vector<StatelessSlot>& slots,
+    uint32_t                          static_batch,
+    uint32_t                          batch_size,
+    const Desc*                       descs,
+    uint32_t                          count,
+    const char*                       side,
+    uint32_t*                         slot_map,
+    size_t*                           copy_elems,
+    uint32_t*                         agreed_lanes,
+    std::string*                      err_out
+) {
+    constexpr uint32_t kUnassigned = std::numeric_limits<uint32_t>::max();
+    const size_t n_slots = slots.size();
+    if (static_cast<size_t>(count) != n_slots) {
+        if (err_out) {
+            *err_out = std::string(side) + " count mismatch (got " + std::to_string(count) +
+                       ", expected " + std::to_string(n_slots) + ")";
+        }
+        return false;
+    }
+    for (size_t s = 0; s < n_slots; ++s) slot_map[s] = kUnassigned;
+
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto& desc = descs[i];
+        if (desc.name == nullptr || desc.data == nullptr) {
+            if (err_out) *err_out = std::string("NULL ") + side + " descriptor at index " + std::to_string(i);
+            return false;
+        }
+        size_t slot_idx = n_slots;
+        if (std::strcmp(desc.name, slots[i].name.c_str()) == 0) {
+            slot_idx = i;
+        } else {
+            for (size_t s = 0; s < n_slots; ++s) {
+                if (std::strcmp(desc.name, slots[s].name.c_str()) == 0) {
+                    slot_idx = s;
+                    break;
+                }
+            }
+        }
+        if (slot_idx == n_slots) {
+            if (err_out) *err_out = std::string("unknown ") + side + " tensor '" + desc.name + "'";
+            return false;
+        }
+        if (slot_map[slot_idx] != kUnassigned) {
+            if (err_out) *err_out = std::string("duplicate ") + side + " tensor '" + desc.name + "'";
+            return false;
+        }
+
+        const auto& slot = slots[slot_idx];
+        if (static_cast<size_t>(desc.rank) != slot.shape.size()) {
+            if (err_out) *err_out = std::string(side) + " tensor '" + slot.name + "' rank mismatch";
+            return false;
+        }
+        size_t elems = slot.numel;
+        if (!slot.batched) {
+            for (size_t d = 0; d < slot.shape.size(); ++d) {
+                if (static_cast<int64_t>(desc.dims[d]) != slot.shape[d]) {
+                    if (err_out) *err_out = std::string(side) + " tensor '" + slot.name + "' shape mismatch";
+                    return false;
+                }
+            }
+        } else {
+            const uint32_t lanes = desc.dims[0];
+            if (lanes != batch_size && lanes != static_batch) {
+                if (err_out) *err_out = std::string(side) + " tensor '" + slot.name + "' batch dim mismatch";
+                return false;
+            }
+            if (*agreed_lanes == 0u) {
+                *agreed_lanes = lanes;
+            } else if (*agreed_lanes != lanes) {
+                if (err_out) *err_out = std::string(side) + " tensor '" + slot.name + "' disagrees on batch lanes";
+                return false;
+            }
+            for (size_t d = 1; d < slot.shape.size(); ++d) {
+                if (static_cast<int64_t>(desc.dims[d]) != slot.shape[d]) {
+                    if (err_out) *err_out = std::string(side) + " tensor '" + slot.name + "' trailing shape mismatch";
+                    return false;
+                }
+            }
+            elems = static_cast<size_t>(lanes) * (slot.numel / static_cast<size_t>(static_batch));
+        }
+        slot_map[slot_idx] = i;
+        copy_elems[slot_idx] = elems;
+    }
+    return true;
+}
+
+}  // namespace detail
+
+inline bool match_stateless_call(
+    const StatelessPlan&  plan,
+    uint32_t              batch_size,
+    const VoiceTensorIn*  in_descs,
+    uint32_t              n_in,
+    const VoiceTensorOut* out_descs,
+    uint32_t              n_out,
+    uint32_t*             in_slot_map,
+    uint32_t*             out_slot_map,
+    size_t*               in_copy_elems,
+    size_t*               out_copy_elems,
+    std::string*          err_out
+) {
+    if (in_descs == nullptr || out_descs == nullptr ||
+        in_slot_map == nullptr || out_slot_map == nullptr ||
+        in_copy_elems == nullptr || out_copy_elems == nullptr) {
+        if (err_out) *err_out = "match_stateless_call: NULL argument";
+        return false;
+    }
+    if (batch_size == 0u || batch_size > plan.static_batch) {
+        if (err_out) {
+            *err_out = "batch_size=" + std::to_string(batch_size) +
+                       " unsupported (allowed 1.." + std::to_string(plan.static_batch) + ")";
+        }
+        return false;
+    }
+    uint32_t agreed_lanes = 0u;
+    if (!detail::match_side(
+            plan.inputs, plan.static_batch, batch_size, in_descs, n_in, "input",
+            in_slot_map, in_copy_elems, &agreed_lanes, err_out)) {
+        return false;
+    }
+    return detail::match_side(
+        plan.outputs, plan.static_batch, batch_size, out_descs, n_out, "output",
+        out_slot_map, out_copy_elems, &agreed_lanes, err_out);
+}
+
+inline std::string format_delegation_summary(
+    int total_nodes,
+    const std::vector<std::pair<std::string, int>>& delegated_by_accel
+) {
+    int non_cpu_delegated = 0;
+    std::string detail;
+    for (const auto& kv : delegated_by_accel) {
+        if (!detail.empty()) detail += ",";
+        detail += kv.first + ":" + std::to_string(kv.second);
+        if (kv.first.find("Cpu") == std::string::npos &&
+            kv.first.find("CPU") == std::string::npos &&
+            kv.first.find("XNNPACK") == std::string::npos) {
+            non_cpu_delegated += kv.second;
+        }
+    }
+    std::string out = "delegated=" + std::to_string(non_cpu_delegated) + "/" +
+                      std::to_string(total_nodes) + " nodes";
+    if (!detail.empty()) {
+        out += " [" + detail + "]";
+    }
+    return out;
+}
+
+// Resolve a safe LiteRT JIT compiler cache directory that NEVER pollutes an Android closed
+// generation directory (`.../accel/<backend>/gen_<16hex>`) or a bundle directory containing
+// `accel_bundle_manifest.json`.
+// Rules:
+//   1. If `cache_dir` ends with `/accel/<backend>/gen_<16hex>`, return
+//      `<app_cache_dir>/litert_compile_cache/<gen_16hex>` (outside `accel/`).
+//   2. Otherwise return empty string (omit `CompilerCacheDir` to avoid polluting bundle dirs).
+inline bool is_gen_16hex_dir(const std::string& name) {
+    if (name.size() != 20u || name.compare(0, 4, "gen_") != 0) return false;
+    for (size_t i = 4u; i < 20u; ++i) {
+        const char c = name[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
+inline bool parse_semver_like(const std::string& ver, uint32_t* out_major = nullptr, uint32_t* out_minor = nullptr) {
+    if (ver.empty() || ver.size() > 64u) return false;
+    auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
+    auto parse_u32 = [&](size_t& pos, uint32_t* dst) -> bool {
+        if (pos >= ver.size() || !is_digit(ver[pos])) return false;
+        uint64_t acc = 0u;
+        while (pos < ver.size() && is_digit(ver[pos])) {
+            acc = acc * 10u + static_cast<uint64_t>(ver[pos++] - '0');
+            if (acc > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max())) return false;
+        }
+        if (dst) *dst = static_cast<uint32_t>(acc);
+        return true;
+    };
+    auto parse_idents = [&](size_t& pos) -> bool {
+        size_t seg = 0u;
+        for (; pos < ver.size() && ver[pos] != '+'; ++pos) {
+            const char c = ver[pos];
+            if (c == '.') { if (seg == 0u) return false; seg = 0u; }
+            else if (is_digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-') ++seg;
+            else return false;
+        }
+        return seg > 0u;
+    };
+    size_t pos = 0u;
+    if (!parse_u32(pos, out_major) || pos >= ver.size() || ver[pos++] != '.' || !parse_u32(pos, out_minor)) return false;
+    if (pos < ver.size() && ver[pos] == '.' && !parse_u32(++pos, nullptr)) return false;
+    if (pos < ver.size() && ver[pos] == '-' && !parse_idents(++pos)) return false;
+    if (pos < ver.size() && ver[pos] == '+' && (!parse_idents(++pos) || pos != ver.size())) return false;
+    return pos == ver.size();
+}
+
+inline bool is_valid_litert_version(const std::string& ver) {
+    return parse_semver_like(ver);
+}
+
+inline std::string select_litert_compat_version(const std::string& runtime_ver, const char* compile_ver) {
+    if (!runtime_ver.empty() && is_valid_litert_version(runtime_ver)) return runtime_ver;
+    if (compile_ver != nullptr && compile_ver[0] != '\0' && is_valid_litert_version(compile_ver)) return compile_ver;
+    return {};
+}
+
+inline bool parse_major_minor(const std::string& ver, uint32_t* out_major, uint32_t* out_minor) {
+    return out_major != nullptr && out_minor != nullptr && parse_semver_like(ver, out_major, out_minor);
+}
+
+inline bool check_litert_version_compat(
+    const std::string& manifest_ver,
+    const std::string& plugin_ver,
+    std::string*       err_out
+) {
+    uint32_t m_maj = 0u, m_min = 0u, p_maj = 0u, p_min = 0u;
+    if (!parse_major_minor(manifest_ver, &m_maj, &m_min)) {
+        if (err_out) *err_out = "accel_bundle_manifest.json: invalid runtime_compat.litert_version '" + manifest_ver + "'";
+        return false;
+    }
+    if (!parse_major_minor(plugin_ver, &p_maj, &p_min)) {
+        if (err_out) *err_out = "invalid plugin litert_version '" + plugin_ver + "'";
+        return false;
+    }
+    if (m_maj != p_maj || m_min != p_min) {
+        if (err_out) {
+            *err_out = "accel_bundle_manifest.json: incompatible runtime_compat.litert_version '" +
+                       manifest_ver + "' (plugin expects " + std::to_string(p_maj) + "." +
+                       std::to_string(p_min) + ".x)";
+        }
+        return false;
+    }
+    return true;
+}
+
+inline std::string sanitize_version_tag(const std::string& raw) {
+    if (raw.empty() || raw.size() > 48u || raw.find("..") != std::string::npos ||
+        raw.find('/') != std::string::npos || raw.find('\\') != std::string::npos) {
+        return std::string();
+    }
+    std::string out;
+    out.reserve(raw.size());
+    for (unsigned char c : raw) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        out.push_back(ok ? static_cast<char>(c) : '_');
+    }
+    if (out.empty() || out[0] == '.') return std::string();
+    return out;
+}
+
+inline bool resolve_app_cache_root_and_gen_from_cache_dir(
+    const std::string& cache_dir,
+    std::string*       out_app_cache_dir,
+    std::string*       out_gen_name
+) {
+    if (out_app_cache_dir == nullptr || out_gen_name == nullptr) {
+        return false;
+    }
+    out_app_cache_dir->clear();
+    out_gen_name->clear();
+    // Strip trailing slashes.
+    std::string cur = cache_dir;
+    while (cur.size() > 1u && cur.back() == '/') {
+        cur.pop_back();
+    }
+    auto split_last = [](const std::string& p) -> std::pair<std::string, std::string> {
+        const size_t slash = p.rfind('/');
+        if (slash == std::string::npos) return {"", p};
+        if (slash == 0) return {"/", p.substr(1)};
+        return {p.substr(0, slash), p.substr(slash + 1)};
+    };
+    const auto [parent1, gen_name] = split_last(cur);
+    if (!is_gen_16hex_dir(gen_name) || parent1.empty()) {
+        return false;
+    }
+    const auto [parent2, backend_name] = split_last(parent1);
+    if (backend_name.empty() || backend_name == "." || backend_name == ".." || parent2.empty()) {
+        return false;
+    }
+    const auto [app_cache_dir, accel_name] = split_last(parent2);
+    if (accel_name != "accel" || app_cache_dir.empty()) {
+        return false;
+    }
+    *out_app_cache_dir = app_cache_dir;
+    *out_gen_name = gen_name;
+    return true;
+}
+
+inline std::string resolve_litert_compile_cache_dir(
+    const std::string& cache_dir,
+    const std::string& litert_version_tag
+) {
+    const std::string ver_tag = sanitize_version_tag(litert_version_tag);
+    std::string app_cache_dir;
+    std::string gen_name;
+    if (ver_tag.empty() ||
+        !resolve_app_cache_root_and_gen_from_cache_dir(cache_dir, &app_cache_dir, &gen_name)) {
+        return std::string();
+    }
+    return voice_qnn::join_path_simple(
+        voice_qnn::join_path_simple(app_cache_dir, "litert_compile_cache"),
+        ver_tag + "_" + gen_name);
+}
+
+inline std::string sha256_bytes_hex(const uint8_t* data, size_t len);
+
+// Resolve `<app_cache_dir>/litert_vendor_dispatch/<ver_tag>_<vendor_slug>_<rdir_hash16>`
+// (sibling to `litert_compile_cache`, never inside `accel/` or `litert_compile_cache/`) so
+// LiteRT 2.5.0 sees only the active vendor's Dispatch & CompilerPlugin libraries via symlink
+// isolation, and distinct canonical `runtime_dir` paths never collide on the same staging leaf.
+inline std::string resolve_litert_vendor_dispatch_dir(
+    const std::string& cache_dir,
+    const std::string& litert_version_tag,
+    NpuVendor          vendor,
+    const std::string& canonical_runtime_dir
+) {
+    const char* slug = vendor_slug(vendor);
+    if (slug == nullptr || slug[0] == '\0' || canonical_runtime_dir.empty() ||
+        canonical_runtime_dir[0] != '/') {
+        return std::string();
+    }
+    const std::string ver_tag = sanitize_version_tag(litert_version_tag);
+    std::string app_cache_dir;
+    std::string gen_name;
+    if (ver_tag.empty() ||
+        !resolve_app_cache_root_and_gen_from_cache_dir(cache_dir, &app_cache_dir, &gen_name)) {
+        return std::string();
+    }
+    const std::string rdir_hash16 =
+        sha256_bytes_hex(
+            reinterpret_cast<const uint8_t*>(canonical_runtime_dir.data()),
+            canonical_runtime_dir.size())
+            .substr(0, 16u);
+    return voice_qnn::join_path_simple(
+        voice_qnn::join_path_simple(app_cache_dir, "litert_vendor_dispatch"),
+        ver_tag + "_" + slug + "_" + rdir_hash16);
+}
+
+inline bool canonicalize_dir_path(
+    const std::string& path,
+    std::string*       out_real,
+    std::string*       err_out
+) {
+    if (out_real == nullptr) {
+        if (err_out) *err_out = "canonicalize_dir_path: NULL out_real";
+        return false;
+    }
+    out_real->clear();
+    if (path.empty()) {
+        if (err_out) *err_out = "canonicalize_dir_path: empty path";
+        return false;
+    }
+    char* raw_real = ::realpath(path.c_str(), nullptr);
+    if (raw_real == nullptr) {
+        const int saved_errno = errno;
+        if (err_out) {
+            *err_out = "realpath failed for runtime_dir '" + path +
+                       "': " + std::strerror(saved_errno);
+        }
+        return false;
+    }
+    std::unique_ptr<char, decltype(&std::free)> real_guard(raw_real, &std::free);
+    *out_real = raw_real;
+    return true;
+}
+
+struct ScopedDir {
+    DIR* dir = nullptr;
+    explicit ScopedDir(DIR* d) noexcept : dir(d) {}
+    ~ScopedDir() noexcept {
+        if (dir != nullptr) ::closedir(dir);
+    }
+    ScopedDir(const ScopedDir&) = delete;
+    ScopedDir& operator=(const ScopedDir&) = delete;
+};
+
+inline bool read_symlink_target_at(
+    int          dir_fd,
+    const char*  name,
+    off_t        size_hint,
+    std::string* out_target
+) {
+    if (name == nullptr || name[0] == '\0' || out_target == nullptr) return false;
+    out_target->clear();
+    size_t cap = (size_hint > 0) ? (static_cast<size_t>(size_hint) + 2u) : 256u;
+    if (cap < 256u) cap = 256u;
+    constexpr size_t kMaxCap = 65536u;
+    while (cap <= kMaxCap) {
+        out_target->assign(cap, '\0');
+        const ssize_t n = ::readlinkat(dir_fd, name, out_target->data(), out_target->size());
+        if (n < 0) {
+            out_target->clear();
+            return false;
+        }
+        if (static_cast<size_t>(n) < out_target->size()) {
+            out_target->resize(static_cast<size_t>(n));
+            return true;
+        }
+        if (cap == kMaxCap) {
+            out_target->clear();
+            return false;
+        }
+        cap = std::min(cap * 2u, kMaxCap);
+    }
+    return false;
+}
+
+// Non-recursively scan `runtime_dir` for LiteRT vendor dispatch/compiler plugin libraries or any
+// subdirectory / directory-or-dangling symlink (since LiteRT's `FindLiteRtSharedLibs` walks
+// subdirectories and symlinks recursively).
+// Requires `active_vendor != NpuVendor::None` (fails closed otherwise).
+// Sets `*out_has_conflict = true` if:
+//   (i)  any non-`.`/`..` entry is a directory, or a symlink that is broken/looping or points
+//        to a directory (forcing isolation into a strictly flat single-vendor staging dir); OR
+//   (ii) any matching vendor plugin file is not one of `active_vendor`'s dispatch/compiler
+//        filenames.
+inline bool inspect_runtime_dir_vendor_conflict(
+    const std::string& runtime_dir,
+    NpuVendor          active_vendor,
+    bool*              out_has_conflict,
+    std::string*       err_out
+) {
+    if (out_has_conflict == nullptr) {
+        if (err_out) *err_out = "inspect_runtime_dir_vendor_conflict: NULL out_has_conflict";
+        return false;
+    }
+    *out_has_conflict = false;
+    const char* want_dispatch = vendor_dispatch_lib_name(active_vendor);
+    const char* want_compiler = vendor_compiler_plugin_lib_name(active_vendor);
+    if (want_dispatch == nullptr || want_compiler == nullptr) {
+        if (err_out) {
+            *err_out = "inspect_runtime_dir_vendor_conflict: unrecognized active_vendor";
+        }
+        return false;
+    }
+    if (runtime_dir.empty()) {
+        if (err_out) *err_out = "inspect_runtime_dir_vendor_conflict: empty runtime_dir";
+        return false;
+    }
+    ScopedDir dir(::opendir(runtime_dir.c_str()));
+    if (dir.dir == nullptr) {
+        const int saved_errno = errno;
+        if (err_out) {
+            *err_out = "opendir failed for runtime_dir '" + runtime_dir +
+                       "': " + std::strerror(saved_errno);
+        }
+        return false;
+    }
+    const int dir_fd = ::dirfd(dir.dir);
+    if (dir_fd < 0) {
+        const int saved_errno = errno;
+        if (err_out) {
+            *err_out = "dirfd failed for runtime_dir '" + runtime_dir +
+                       "': " + std::strerror(saved_errno);
+        }
+        return false;
+    }
+
+    while (true) {
+        errno = 0;
+        const struct dirent* entry = ::readdir(dir.dir);
+        if (entry == nullptr) {
+            if (errno != 0) {
+                const int saved_errno = errno;
+                if (err_out) {
+                    *err_out = "readdir failed for runtime_dir '" + runtime_dir +
+                               "': " + std::strerror(saved_errno);
+                }
+                return false;
+            }
+            break;
+        }
+        const char* dname = entry->d_name;
+        if (std::strcmp(dname, ".") == 0 || std::strcmp(dname, "..") == 0) {
+            continue;
+        }
+        struct stat lst {};
+        if (::fstatat(dir_fd, dname, &lst, AT_SYMLINK_NOFOLLOW) != 0) {
+            const int saved_errno = errno;
+            if (err_out) {
+                *err_out = "fstatat failed for runtime_dir entry '" +
+                           voice_qnn::join_path_simple(runtime_dir, dname) +
+                           "': " + std::strerror(saved_errno);
+            }
+            return false;
+        }
+        if (S_ISDIR(lst.st_mode)) {
+            *out_has_conflict = true;
+            return true;
+        }
+        if (S_ISLNK(lst.st_mode)) {
+            struct stat st {};
+            const int stat_rc = ::fstatat(dir_fd, dname, &st, 0);
+            if (stat_rc != 0 || S_ISDIR(st.st_mode)) {
+                *out_has_conflict = true;
+                return true;
+            }
+        }
+        const std::string name(dname);
+        if (!is_litert_vendor_plugin_filename(name)) {
+            continue;
+        }
+        if (name != want_dispatch && name != want_compiler) {
+            *out_has_conflict = true;
+            return true;
+        }
+    }
+    return true;
+}
+
+inline std::string sha256_bytes_hex(const uint8_t* data, size_t len) {
+    voice_qnn::Sha256 h;
+    if (len > 0 && data != nullptr) {
+        h.update(data, len);
+    }
+    return h.final_hex(64);
+}
+
+struct ScopedFd {
+    int fd = -1;
+    explicit ScopedFd(int f) noexcept : fd(f) {}
+    ~ScopedFd() noexcept {
+        if (fd >= 0) ::close(fd);
+    }
+    ScopedFd(const ScopedFd&) = delete;
+    ScopedFd& operator=(const ScopedFd&) = delete;
+};
+
+struct ScopedFlock {
+    int fd = -1;
+    explicit ScopedFlock(int f) noexcept : fd(f) {}
+    ~ScopedFlock() noexcept {
+        if (fd >= 0) {
+            (void)::flock(fd, LOCK_UN);
+            ::close(fd);
+        }
+    }
+    ScopedFlock(const ScopedFlock&) = delete;
+    ScopedFlock& operator=(const ScopedFlock&) = delete;
+};
+
+inline void remove_flat_dir_best_effort(int parent_fd, const char* dir_name) noexcept {
+    if (parent_fd < 0 || dir_name == nullptr || dir_name[0] == '\0') {
+        return;
+    }
+    constexpr int kDirOpenFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    const int raw_fd = ::openat(parent_fd, dir_name, kDirOpenFlags);
+    if (raw_fd >= 0) {
+        ScopedFd dir_fd(raw_fd);
+        const int dup_fd = ::dup(dir_fd.fd);
+        if (dup_fd >= 0) {
+            DIR* raw_dir = ::fdopendir(dup_fd);
+            if (raw_dir != nullptr) {
+                ScopedDir dir(raw_dir);
+                ::rewinddir(dir.dir);
+                while (true) {
+                    errno = 0;
+                    const struct dirent* entry = ::readdir(dir.dir);
+                    if (entry == nullptr) break;
+                    const char* dname = entry->d_name;
+                    if (std::strcmp(dname, ".") == 0 || std::strcmp(dname, "..") == 0) {
+                        continue;
+                    }
+                    struct stat st {};
+                    if (::fstatat(dir_fd.fd, dname, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+                        !S_ISDIR(st.st_mode)) {
+                        (void)::unlinkat(dir_fd.fd, dname, 0);
+                    }
+                }
+            } else {
+                ::close(dup_fd);
+            }
+        }
+    }
+    (void)::unlinkat(parent_fd, dir_name, AT_REMOVEDIR);
+}
+
+inline uint64_t next_staging_seq() noexcept {
+    static std::atomic<uint64_t> g_seq{0u};
+    return g_seq.fetch_add(1u, std::memory_order_relaxed);
+}
+
+namespace detail {
+
+#if defined(__linux__) && defined(SYS_renameat2)
+#ifndef RENAME_EXCHANGE
+inline constexpr unsigned int kRenameExchangeFlag = 2u;
+#else
+inline constexpr unsigned int kRenameExchangeFlag = static_cast<unsigned int>(RENAME_EXCHANGE);
+#endif
+#endif
+
+struct VendorReconcileOps {
+    int (*symlinkat_fn)(const char* target, int newdirfd, const char* linkpath) = nullptr;
+    int (*renameat_fn)(int olddirfd, const char* oldpath, int newdirfd, const char* newpath) = nullptr;
+    int (*exchange_dir_fn)(int dirfd, const char* tmp_name, const char* leaf_name) = nullptr;
+};
+
+inline int default_symlinkat(const char* target, int newdirfd, const char* linkpath) noexcept {
+    return ::symlinkat(target, newdirfd, linkpath);
+}
+
+inline int default_renameat(
+    int olddirfd, const char* oldpath, int newdirfd, const char* newpath
+) noexcept {
+    return ::renameat(olddirfd, oldpath, newdirfd, newpath);
+}
+
+inline int default_exchange_dir(int dirfd, const char* tmp_name, const char* leaf_name) noexcept {
+#if defined(__linux__) && defined(SYS_renameat2)
+    return static_cast<int>(
+        ::syscall(SYS_renameat2, dirfd, tmp_name, dirfd, leaf_name, kRenameExchangeFlag));
+#else
+    (void)dirfd;
+    (void)tmp_name;
+    (void)leaf_name;
+    errno = ENOSYS;
+    return -1;
+#endif
+}
+
+inline VendorReconcileOps default_vendor_reconcile_ops() noexcept {
+    return VendorReconcileOps{
+        &default_symlinkat,
+        &default_renameat,
+        &default_exchange_dir,
+    };
+}
+
+// Core implementation parameterized by `VendorReconcileOps` so fault-injection tests exercise
+// the exact production code paths with zero dead wrappers.
+inline bool reconcile_vendor_library_dir_with_ops(
+    const std::string&        runtime_dir,
+    const std::string&        staging_dir,
+    NpuVendor                 active_vendor,
+    const VendorReconcileOps& ops,
+    std::string*              err_out
+) {
+    if (ops.symlinkat_fn == nullptr || ops.renameat_fn == nullptr || ops.exchange_dir_fn == nullptr) {
+        if (err_out) *err_out = "reconcile_vendor_library_dir: NULL ops function pointer";
+        return false;
+    }
+    const char* dispatch_lib = vendor_dispatch_lib_name(active_vendor);
+    const char* compiler_lib = vendor_compiler_plugin_lib_name(active_vendor);
+    if (dispatch_lib == nullptr || compiler_lib == nullptr) {
+        if (err_out) *err_out = "reconcile_vendor_library_dir: unrecognized active_vendor";
+        return false;
+    }
+
+    std::string real_rdir;
+    if (!canonicalize_dir_path(runtime_dir, &real_rdir, err_out)) {
+        return false;
+    }
+
+    const std::string dispatch_target = voice_qnn::join_path_simple(real_rdir, dispatch_lib);
+    if (!voice_qnn::file_readable_regular(dispatch_target)) {
+        if (err_out) {
+            *err_out = "required vendor dispatch library missing or unreadable: " + dispatch_target;
+        }
+        return false;
+    }
+    const std::string compiler_target = voice_qnn::join_path_simple(real_rdir, compiler_lib);
+    const bool has_compiler = voice_qnn::file_readable_regular(compiler_target);
+
+    std::string clean_staging = staging_dir;
+    while (clean_staging.size() > 1u && clean_staging.back() == '/') {
+        clean_staging.pop_back();
+    }
+    const size_t slash = clean_staging.rfind('/');
+    if (slash == std::string::npos || slash == 0u) {
+        if (err_out) *err_out = "invalid vendor staging_dir: " + staging_dir;
+        return false;
+    }
+    const std::string parent_dir = clean_staging.substr(0, slash);
+    const std::string leaf_name = clean_staging.substr(slash + 1u);
+    if (leaf_name.empty() || leaf_name == "." || leaf_name == "..") {
+        if (err_out) *err_out = "invalid vendor staging_dir leaf: " + staging_dir;
+        return false;
+    }
+
+    // Pre-allocate ALL strings and buffers BEFORE any mutating filesystem call so cleanup
+    // paths never allocate.
+    const std::string lock_name = "." + leaf_name + ".lock";
+    std::string tmp_buf(leaf_name.size() + 64u, '\0');
+    std::vector<std::pair<std::string, std::string>> expected;
+    expected.reserve(2u);
+    expected.emplace_back(dispatch_lib, dispatch_target);
+    if (has_compiler) {
+        expected.emplace_back(compiler_lib, compiler_target);
+    }
+    std::string verify_buf;
+    verify_buf.reserve(4096u);
+
+    auto find_expected_target = [&](const char* name) -> const std::string* {
+        for (const auto& kv : expected) {
+            if (kv.first == name) return &kv.second;
+        }
+        return nullptr;
+    };
+
+    constexpr int kDirOpenFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    int raw_parent_fd = ::open(parent_dir.c_str(), kDirOpenFlags);
+    if (raw_parent_fd < 0 && errno == ENOENT) {
+        if (::mkdir(parent_dir.c_str(), 0700) != 0 && errno != EEXIST) {
+            const int saved_errno = errno;
+            if (err_out) {
+                *err_out = "mkdir failed for vendor parent dir '" + parent_dir +
+                           "': " + std::strerror(saved_errno);
+            }
+            return false;
+        }
+        raw_parent_fd = ::open(parent_dir.c_str(), kDirOpenFlags);
+    }
+    if (raw_parent_fd < 0) {
+        const int saved_errno = errno;
+        if (err_out) {
+            *err_out = "open failed for vendor parent dir '" + parent_dir +
+                       "': " + std::strerror(saved_errno);
+        }
+        return false;
+    }
+    ScopedFd parent_fd(raw_parent_fd);
+    struct stat pst {};
+    if (::fstat(parent_fd.fd, &pst) != 0 || !S_ISDIR(pst.st_mode)) {
+        if (err_out) {
+            *err_out = "vendor parent path is not a real directory: " + parent_dir;
+        }
+        return false;
+    }
+
+    // Cross-process exclusive advisory lock stored in parent_dir (never inside leaf_name).
+    const int raw_lock_fd = ::openat(
+        parent_fd.fd, lock_name.c_str(), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (raw_lock_fd < 0) {
+        const int saved_errno = errno;
+        if (err_out) {
+            *err_out = "openat failed for vendor lock file '" +
+                       voice_qnn::join_path_simple(parent_dir, lock_name) +
+                       "': " + std::strerror(saved_errno);
+        }
+        return false;
+    }
+    ScopedFd lock_fd_check(raw_lock_fd);
+    struct stat lock_st {};
+    if (::fstat(lock_fd_check.fd, &lock_st) != 0 || !S_ISREG(lock_st.st_mode)) {
+        if (err_out) {
+            *err_out = "vendor lock path is not a regular file: " +
+                       voice_qnn::join_path_simple(parent_dir, lock_name);
+        }
+        return false;
+    }
+    while (::flock(lock_fd_check.fd, LOCK_EX) != 0) {
+        if (errno != EINTR) {
+            const int saved_errno = errno;
+            if (err_out) {
+                *err_out = "flock failed for vendor lock file '" +
+                           voice_qnn::join_path_simple(parent_dir, lock_name) +
+                           "': " + std::strerror(saved_errno);
+            }
+            return false;
+        }
+    }
+    const int locked_raw = lock_fd_check.fd;
+    lock_fd_check.fd = -1;
+    ScopedFlock lock_guard(locked_raw);
+
+    // Fast-path check under the lock: inspect existing `leaf_name` without touching disk.
+    bool leaf_existed = false;
+    {
+        const int raw_leaf_fd = ::openat(parent_fd.fd, leaf_name.c_str(), kDirOpenFlags);
+        if (raw_leaf_fd >= 0) {
+            ScopedFd leaf_fd(raw_leaf_fd);
+            struct stat lst {};
+            if (::fstat(leaf_fd.fd, &lst) != 0 || !S_ISDIR(lst.st_mode)) {
+                if (err_out) {
+                    *err_out = "vendor staging path is not a real directory: " + clean_staging;
+                }
+                return false;
+            }
+            const int dup_fd = ::dup(leaf_fd.fd);
+            if (dup_fd < 0) {
+                const int saved_errno = errno;
+                if (err_out) {
+                    *err_out = "dup failed for vendor staging dir '" + clean_staging +
+                               "': " + std::strerror(saved_errno);
+                }
+                return false;
+            }
+            DIR* raw_dir = ::fdopendir(dup_fd);
+            if (raw_dir == nullptr) {
+                const int saved_errno = errno;
+                ::close(dup_fd);
+                if (err_out) {
+                    *err_out = "fdopendir failed for vendor staging dir '" + clean_staging +
+                               "': " + std::strerror(saved_errno);
+                }
+                return false;
+            }
+            ScopedDir dir(raw_dir);
+            ::rewinddir(dir.dir);
+            size_t matched_expected = 0u;
+            bool has_mismatch = false;
+            while (true) {
+                errno = 0;
+                const struct dirent* entry = ::readdir(dir.dir);
+                if (entry == nullptr) {
+                    if (errno != 0) {
+                        const int saved_errno = errno;
+                        if (err_out) {
+                            *err_out = "readdir failed for vendor staging dir '" + clean_staging +
+                                       "': " + std::strerror(saved_errno);
+                        }
+                        return false;
+                    }
+                    break;
+                }
+                const char* dname = entry->d_name;
+                if (std::strcmp(dname, ".") == 0 || std::strcmp(dname, "..") == 0) {
+                    continue;
+                }
+                struct stat st {};
+                if (::fstatat(leaf_fd.fd, dname, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+                    const int saved_errno = errno;
+                    if (err_out) {
+                        *err_out = "fstatat failed for staging entry '" +
+                                   voice_qnn::join_path_simple(clean_staging, dname) +
+                                   "': " + std::strerror(saved_errno);
+                    }
+                    return false;
+                }
+                if (S_ISDIR(st.st_mode)) {
+                    if (err_out) {
+                        *err_out = "unexpected subdirectory inside vendor staging_dir: " +
+                                   voice_qnn::join_path_simple(clean_staging, dname);
+                    }
+                    return false;
+                }
+                if (!S_ISLNK(st.st_mode) && !S_ISREG(st.st_mode)) {
+                    if (err_out) {
+                        *err_out = "unexpected non-regular entry inside vendor staging_dir: " +
+                                   voice_qnn::join_path_simple(clean_staging, dname);
+                    }
+                    return false;
+                }
+                const std::string* want_target = find_expected_target(dname);
+                if (want_target == nullptr || !S_ISLNK(st.st_mode)) {
+                    has_mismatch = true;
+                    continue;
+                }
+                if (!read_symlink_target_at(leaf_fd.fd, dname, st.st_size, &verify_buf) ||
+                    verify_buf != *want_target) {
+                    has_mismatch = true;
+                    continue;
+                }
+                ++matched_expected;
+            }
+            if (!has_mismatch && matched_expected == expected.size()) {
+                return true;
+            }
+            leaf_existed = true;
+        } else if (errno == ENOENT) {
+            leaf_existed = false;
+        } else {
+            const int saved_errno = errno;
+            if (err_out) {
+                *err_out = "openat failed for vendor staging dir '" + clean_staging +
+                           "': " + std::strerror(saved_errno);
+            }
+            return false;
+        }
+    }
+
+    // Strictly noexcept RAII guards storing only raw pointers/fds/scalars (zero heap alloc).
+    struct TempDirGuard {
+        int parent_fd = -1;
+        int tmp_fd = -1;
+        const char* tmp_name = nullptr;
+        const std::pair<std::string, std::string>* expected_data = nullptr;
+        size_t created_count = 0u;
+        bool active = false;
+
+        ~TempDirGuard() noexcept {
+            if (active) {
+                if (tmp_fd >= 0) {
+                    for (size_t i = 0u; i < created_count; ++i) {
+                        (void)::unlinkat(tmp_fd, expected_data[i].first.c_str(), 0);
+                    }
+                }
+                if (tmp_fd >= 0) {
+                    (void)::close(tmp_fd);
+                    tmp_fd = -1;
+                }
+                if (parent_fd >= 0 && tmp_name != nullptr && tmp_name[0] != '\0') {
+                    (void)::unlinkat(parent_fd, tmp_name, AT_REMOVEDIR);
+                }
+            } else if (tmp_fd >= 0) {
+                (void)::close(tmp_fd);
+                tmp_fd = -1;
+            }
+        }
+    } tmp_guard{parent_fd.fd, -1, tmp_buf.c_str(), expected.data(), 0u, false};
+
+    const unsigned long pid_ul = static_cast<unsigned long>(::getpid());
+    bool tmp_created = false;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const int n = std::snprintf(
+            tmp_buf.data(), tmp_buf.size(), ".tmp_%s_%lu_%llu",
+            leaf_name.c_str(), pid_ul, static_cast<unsigned long long>(next_staging_seq()));
+        if (n <= 0 || static_cast<size_t>(n) >= tmp_buf.size()) {
+            errno = ENAMETOOLONG;
+            break;
+        }
+        if (::mkdirat(parent_fd.fd, tmp_buf.c_str(), 0700) == 0) {
+            tmp_guard.active = true;
+            tmp_created = true;
+            break;
+        }
+        if (errno != EEXIST) {
+            break;
+        }
+    }
+    if (!tmp_created) {
+        const int saved_errno = errno;
+        if (err_out) {
+            *err_out = "mkdirat failed for temp vendor staging dir under '" + parent_dir +
+                       "': " + std::strerror(saved_errno);
+        }
+        return false;
+    }
+
+    const int raw_tmp_fd = ::openat(parent_fd.fd, tmp_buf.c_str(), kDirOpenFlags);
+    if (raw_tmp_fd < 0) {
+        const int saved_errno = errno;
+        if (err_out) {
+            *err_out = "openat failed for temp vendor staging dir '" +
+                       voice_qnn::join_path_simple(parent_dir, tmp_buf.c_str()) +
+                       "': " + std::strerror(saved_errno);
+        }
+        return false;
+    }
+    tmp_guard.tmp_fd = raw_tmp_fd;
+
+    struct stat tst {};
+    if (::fstat(tmp_guard.tmp_fd, &tst) != 0 || !S_ISDIR(tst.st_mode)) {
+        if (err_out) {
+            *err_out = "temp vendor staging path is not a real directory: " +
+                       voice_qnn::join_path_simple(parent_dir, tmp_buf.c_str());
+        }
+        return false;
+    }
+
+    for (size_t i = 0u; i < expected.size(); ++i) {
+        const char* lib_name = expected[i].first.c_str();
+        const std::string& want_target = expected[i].second;
+        if (ops.symlinkat_fn(want_target.c_str(), tmp_guard.tmp_fd, lib_name) != 0) {
+            const int saved_errno = errno;
+            if (err_out) {
+                *err_out = "symlinkat failed for temp '" + expected[i].first + "' -> '" +
+                           want_target + "': " + std::strerror(saved_errno);
+            }
+            return false;
+        }
+        tmp_guard.created_count = i + 1u;
+
+        struct stat st {};
+        if (::fstatat(tmp_guard.tmp_fd, lib_name, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+            !S_ISLNK(st.st_mode) ||
+            !read_symlink_target_at(tmp_guard.tmp_fd, lib_name, st.st_size, &verify_buf) ||
+            verify_buf != want_target) {
+            if (err_out) {
+                *err_out = "symlink verification failed in temp vendor staging dir for '" +
+                           expected[i].first + "'";
+            }
+            return false;
+        }
+    }
+
+    if (!leaf_existed) {
+        if (ops.renameat_fn(parent_fd.fd, tmp_buf.c_str(), parent_fd.fd, leaf_name.c_str()) != 0) {
+            const int saved_errno = errno;
+            if (err_out) {
+                *err_out = "renameat(publish) failed for vendor staging dir '" + clean_staging +
+                           "': " + std::strerror(saved_errno);
+            }
+            return false;
+        }
+        tmp_guard.active = false;
+        return true;
+    }
+
+    // Single-syscall atomic RENAME_EXCHANGE on Linux/Android (zero missing-path window).
+    // Fail closed without touching `leaf_name` if unsupported or failing.
+    if (ops.exchange_dir_fn(parent_fd.fd, tmp_buf.c_str(), leaf_name.c_str()) != 0) {
+        const int ex_errno = errno;
+        if (err_out) {
+            *err_out = "renameat2(RENAME_EXCHANGE) failed for vendor staging dir '" +
+                       clean_staging + "': " + std::strerror(ex_errno);
+        }
+        return false;
+    }
+    tmp_guard.active = false;
+    // `tmp_buf` now holds the old stale directory; remove its entries and rmdir it.
+    remove_flat_dir_best_effort(parent_fd.fd, tmp_buf.c_str());
+    return true;
+}
+
+}  // namespace detail
+
+// Reconcile an isolated vendor-specific staging directory containing ONLY symlinks to
+// `active_vendor`'s dispatch library (required) and compiler plugin library (optional) in
+// `realpath(runtime_dir)`.
+//
+// Concurrency & atomicity guarantees:
+//   - Acquires a cross-process exclusive `flock` on `<parent_dir>/.<leaf_name>.lock` (stored
+//     in `parent_dir`, NEVER inside `leaf_name`, so LiteRT never scans it).
+//   - Fast-path returns immediately without disk mutation when `leaf_name` already contains
+//     only the exact expected symlinks.
+//   - On cold create or stale repair, populates a private temp dir `.tmp_<leaf>_<pid>_<seq>`,
+//     verifies every symlink with `readlinkat`, and publishes atomically via `renameat`
+//     (cold create) or `renameat2(RENAME_EXCHANGE)` (stale repair, failing closed without
+//     touching `leaf_name` if unavailable). Strictly `noexcept` `TempDirGuard` removes `.tmp_*`
+//     on any failure.
+//   - All directory operations use dirfd + `*at` syscalls with `O_DIRECTORY | O_NOFOLLOW |
+//     O_CLOEXEC`. Fails closed if parent, lock, or staging dir is a symlink/non-dir, if the
+//     required dispatch lib is missing, or if any subdirectory / non-regular entry exists
+//     inside `staging_dir`.
+inline bool reconcile_vendor_library_dir(
+    const std::string& runtime_dir,
+    const std::string& staging_dir,
+    NpuVendor          active_vendor,
+    std::string*       err_out
+) {
+    return detail::reconcile_vendor_library_dir_with_ops(
+        runtime_dir, staging_dir, active_vendor, detail::default_vendor_reconcile_ops(), err_out);
+}
+
+class MappedFile;
+
+inline bool map_regular_file_nofollow(
+    const std::string& path,
+    size_t             max_bytes,
+    MappedFile*        out_map,
+    std::string*       err_out
+);
+
+// Minimal move-only RAII wrapper for a read-only private file mapping (`PROT_READ | MAP_PRIVATE`).
+// Keeps the kernel inode pinned after the source fd is closed so unlinking the path never raises
+// SIGBUS, and lets callers drop clean file-backed page-cache RSS via `advise_dontneed()` while
+// preserving the virtual address range for LiteRT's `LiteRtModel` lifetime contract.
+class MappedFile {
+public:
+    MappedFile() noexcept = default;
+    ~MappedFile() noexcept { reset(); }
+
+    MappedFile(const MappedFile&) = delete;
+    MappedFile& operator=(const MappedFile&) = delete;
+
+    MappedFile(MappedFile&& other) noexcept
+        : data_(other.data_), size_(other.size_) {
+        other.data_ = nullptr;
+        other.size_ = 0u;
+    }
+
+    MappedFile& operator=(MappedFile&& other) noexcept {
+        if (this != &other) {
+            reset();
+            data_ = other.data_;
+            size_ = other.size_;
+            other.data_ = nullptr;
+            other.size_ = 0u;
+        }
+        return *this;
+    }
+
+    const uint8_t* data() const noexcept { return data_; }
+    size_t size() const noexcept { return size_; }
+    bool empty() const noexcept { return data_ == nullptr || size_ == 0u; }
+    explicit operator bool() const noexcept { return data_ != nullptr && size_ > 0u; }
+
+    void reset() noexcept {
+        if (data_ != nullptr && size_ > 0u) {
+            ::munmap(const_cast<uint8_t*>(data_), size_);
+        }
+        data_ = nullptr;
+        size_ = 0u;
+    }
+
+    void advise_dontneed() const noexcept {
+        if (data_ != nullptr && size_ > 0u) {
+            (void)::madvise(const_cast<uint8_t*>(data_), size_, MADV_DONTNEED);
+        }
+    }
+
+private:
+    MappedFile(const uint8_t* data, size_t size) noexcept
+        : data_(data), size_(size) {}
+
+    friend bool map_regular_file_nofollow(
+        const std::string& path,
+        size_t             max_bytes,
+        MappedFile*        out_map,
+        std::string*       err_out
+    );
+
+    const uint8_t* data_ = nullptr;
+    size_t size_ = 0u;
+};
+
+// Map a regular non-symlink file read-only via O_NOFOLLOW + MAP_PRIVATE (bounded).
+// Closes the fd immediately after mmap succeeds; the kernel retains an inode reference until
+// `munmap`, eliminating TOCTOU between SHA-256 verification and model loading without pinning
+// anonymous heap memory.
+inline bool map_regular_file_nofollow(
+    const std::string& path,
+    size_t             max_bytes,
+    MappedFile*        out_map,
+    std::string*       err_out
+) {
+    if (out_map == nullptr) {
+        if (err_out) *err_out = "map_regular_file_nofollow: NULL out_map";
+        return false;
+    }
+    out_map->reset();
+    struct stat st {};
+    ScopedFd fd(voice_qnn::open_regular_nofollow(path, &st));
+    if (fd.fd < 0) {
+        if (err_out) *err_out = "unreadable or symlink file: " + path;
+        return false;
+    }
+    if (st.st_size <= 0 || static_cast<uint64_t>(st.st_size) > static_cast<uint64_t>(max_bytes)) {
+        if (err_out) *err_out = "invalid file size: " + path;
+        return false;
+    }
+    const size_t expected = static_cast<size_t>(st.st_size);
+    void* ptr = ::mmap(nullptr, expected, PROT_READ, MAP_PRIVATE, fd.fd, 0);
+    if (ptr == MAP_FAILED) {
+        const int saved_errno = errno;
+        if (err_out) {
+            *err_out = "mmap failed for file: " + path +
+                       " (errno=" + std::to_string(saved_errno) + ": " +
+                       std::strerror(saved_errno) + ")";
+        }
+        return false;
+    }
+    *out_map = MappedFile(static_cast<const uint8_t*>(ptr), expected);
+    return true;
+}
+
+// Verify `accel_bundle_manifest.json` for a LiteRT `.tflite` subgraph bundle,
+// reusing `voice_qnn`'s strict RFC 8259 JSON parser, SHA-256, and O_NOFOLLOW helpers.
+// When `out_primary_map` is non-null, maps `primary_tflite_filename` read-only via `O_NOFOLLOW`
+// + `MAP_PRIVATE`, verifies SHA-256 directly over the mapped bytes (zero-copy, single fd open),
+// and transfers ownership to `*out_primary_map` to eliminate TOCTOU.
+inline bool verify_litert_bundle_manifest(
+    const std::string& bundle_dir,
+    const uint8_t      model_fp[16],
+    const std::string& expected_target_tag,
+    const std::string& subgraph_id,
+    const std::string& primary_tflite_filename,
+    std::string*       err_out,
+    MappedFile*        out_primary_map = nullptr,
+    size_t             max_primary_bytes = (1024u * 1024u * 1024u),
+    const std::string& plugin_litert_version = ""
+) {
+    if (out_primary_map != nullptr) {
+        out_primary_map->reset();
+    }
+    if (!is_safe_subgraph_id(subgraph_id)) {
+        if (err_out) *err_out = "unsafe subgraph_id: " + subgraph_id;
+        return false;
+    }
+    if (!voice_qnn::is_safe_manifest_filename(primary_tflite_filename)) {
+        if (err_out) *err_out = "unsafe tflite filename: " + primary_tflite_filename;
+        return false;
+    }
+    const std::string manifest_path =
+        voice_qnn::join_path_simple(bundle_dir, "accel_bundle_manifest.json");
+    std::string raw;
+    if (!voice_qnn::read_regular_file_bounded(manifest_path, voice_qnn::kMaxBundleManifestBytes, &raw, err_out)) {
+        if (err_out && err_out->empty()) {
+            *err_out = "missing accel_bundle_manifest.json in " + bundle_dir;
+        }
+        return false;
+    }
+
+    voice_qnn::MiniJson root;
+    voice_qnn::MiniJsonParser parser(raw);
+    if (!parser.parse(&root) || root.kind != voice_qnn::MiniJson::Kind::Object) {
+        if (err_out) *err_out = "malformed JSON in accel_bundle_manifest.json";
+        return false;
+    }
+
+    const auto* sv = root.get("schema_version");
+    const auto* rabi = root.get("runtime_abi");
+    const auto* bid = root.get("backend_id");
+    const auto* ttag = root.get("target_tag");
+    const auto* mfp = root.get("model_fp");
+    const auto* sgs = root.get("subgraphs");
+    if (!sv || sv->kind != voice_qnn::MiniJson::Kind::Int || sv->int_val != 1) {
+        if (err_out) *err_out = "accel_bundle_manifest.json: unsupported schema_version";
+        return false;
+    }
+    if (!rabi || rabi->kind != voice_qnn::MiniJson::Kind::Int || rabi->int_val != 3) {
+        if (err_out) *err_out = "accel_bundle_manifest.json: missing or mismatched runtime_abi (expected 3)";
+        return false;
+    }
+    if (!bid || bid->kind != voice_qnn::MiniJson::Kind::String || bid->str_val != kBackendId) {
+        if (err_out) *err_out = "accel_bundle_manifest.json: backend_id mismatch (expected 'litert')";
+        return false;
+    }
+    if (!ttag || ttag->kind != voice_qnn::MiniJson::Kind::String || ttag->str_val != expected_target_tag) {
+        if (err_out) *err_out = "accel_bundle_manifest.json: target_tag mismatch";
+        return false;
+    }
+    const std::string expected_fp = voice_qnn::hex_fingerprint16(model_fp);
+    if (!mfp || mfp->kind != voice_qnn::MiniJson::Kind::String || mfp->str_val != expected_fp) {
+        if (err_out) *err_out = "accel_bundle_manifest.json: model_fp mismatch";
+        return false;
+    }
+    if (const auto* rc = root.get("runtime_compat")) {
+        if (rc->kind != voice_qnn::MiniJson::Kind::Object) {
+            if (err_out) *err_out = "accel_bundle_manifest.json: runtime_compat must be an object";
+            return false;
+        }
+        if (const auto* lv = rc->get("litert_version")) {
+            if (lv->kind != voice_qnn::MiniJson::Kind::String || !is_valid_litert_version(lv->str_val)) {
+                if (err_out) *err_out = "accel_bundle_manifest.json: invalid runtime_compat.litert_version";
+                return false;
+            }
+            if (!plugin_litert_version.empty() &&
+                !check_litert_version_compat(lv->str_val, plugin_litert_version, err_out)) {
+                return false;
+            }
+        }
+    }
+    if (!sgs || sgs->kind != voice_qnn::MiniJson::Kind::Object) {
+        if (err_out) *err_out = "accel_bundle_manifest.json: missing subgraphs object";
+        return false;
+    }
+    const auto* sg_entry = sgs->get(subgraph_id);
+    if (!sg_entry || sg_entry->kind != voice_qnn::MiniJson::Kind::Object) {
+        if (err_out) *err_out = "accel_bundle_manifest.json: subgraph '" + subgraph_id + "' not registered";
+        return false;
+    }
+    const auto* files = sg_entry->get("files");
+    if (!files || files->kind != voice_qnn::MiniJson::Kind::Object || files->obj_val.empty()) {
+        if (err_out) *err_out = "accel_bundle_manifest.json: missing files map for '" + subgraph_id + "'";
+        return false;
+    }
+    if (files->get(primary_tflite_filename) == nullptr) {
+        if (err_out) {
+            *err_out = "accel_bundle_manifest.json: primary graph '" + primary_tflite_filename + "' not listed";
+        }
+        return false;
+    }
+
+    MappedFile mapped_primary;
+    for (const auto& kv : files->obj_val) {
+        const std::string& fname = kv.first;
+        const auto& digest = kv.second;
+        if (!voice_qnn::is_safe_manifest_filename(fname) ||
+            digest.kind != voice_qnn::MiniJson::Kind::String ||
+            !voice_qnn::is_lower_hex_of_len(digest.str_val, 64)) {
+            if (err_out) *err_out = "accel_bundle_manifest.json: invalid file/sha256 entry for '" + fname + "'";
+            return false;
+        }
+        const std::string full_path = voice_qnn::join_path_simple(bundle_dir, fname);
+        std::string actual;
+        if (fname == primary_tflite_filename && out_primary_map != nullptr) {
+            if (!map_regular_file_nofollow(full_path, max_primary_bytes, &mapped_primary, err_out)) {
+                return false;
+            }
+            actual = sha256_bytes_hex(mapped_primary.data(), mapped_primary.size());
+        } else {
+            actual = voice_qnn::sha256_file_hex(full_path);
+        }
+        if (actual.empty() || actual != digest.str_val) {
+            if (err_out) *err_out = "accel_bundle_manifest.json: SHA-256 mismatch or symlink for '" + fname + "'";
+            return false;
+        }
+    }
+    if (out_primary_map != nullptr) {
+        *out_primary_map = std::move(mapped_primary);
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// BellbirdPerf v2 per-handle delta counter & closed-set formatter
+// ---------------------------------------------------------------------------
+
+using voice_qnn::sanitize_subgraph_id;
+using voice_qnn::sanitize_subgraph_id_buf;
+
+struct LiteRtPerfStat {
+    bool initialized = false;
+    bool emitted_once = false;
+    int64_t last_emit_ms = 0;
+    int64_t last_call_ms = 0;
+    uint64_t delta_calls = 0u;
+    uint64_t delta_run_us = 0u;
+    uint64_t delta_bnd_us = 0u;
+};
+
+inline void reset_litert_stat(LiteRtPerfStat& s) noexcept {
+    s = LiteRtPerfStat{};
+}
+
+inline const char* delegate_name_for_target(TargetKind kind) noexcept {
+    switch (kind) {
+        case TargetKind::Npu: return "npu";
+        case TargetKind::Gpu: return "gpu";
+        case TargetKind::Cpu: return "cpu";
+        default: return "cpu";
+    }
+}
+
+inline int format_litert_stat_line(
+    char* buf,
+    size_t cap,
+    int64_t t_ms,
+    const char* sg,
+    const char* delegate,
+    uint64_t calls,
+    uint64_t run_us,
+    uint64_t bnd_us
+) noexcept {
+    if (buf == nullptr || cap == 0u || sg == nullptr || delegate == nullptr) {
+        return -1;
+    }
+    char sg_buf[33];
+    const char* safe_sg = sanitize_subgraph_id_buf(sg, sg_buf);
+    const int n = std::snprintf(
+        buf, cap,
+        "ev=litert_stat t_ms=%lld sg=%s delegate=%s calls=%llu run_ms=%.2f bnd_ms=%.2f",
+        static_cast<long long>(t_ms),
+        safe_sg,
+        delegate,
+        static_cast<unsigned long long>(calls),
+        static_cast<double>(run_us) / 1000.0,
+        static_cast<double>(bnd_us) / 1000.0);
+    return (n > 0 && static_cast<size_t>(n) < cap) ? n : -1;
+}
+
+template <typename EmitFn>
+inline void flush_litert_stat(
+    LiteRtPerfStat& s,
+    const char* sg,
+    const char* delegate,
+    int64_t now_ms,
+    EmitFn&& emit
+) noexcept {
+    if (s.delta_calls == 0u) return;
+    char buf[512];
+    if (format_litert_stat_line(
+            buf, sizeof(buf), now_ms, sg, delegate,
+            s.delta_calls, s.delta_run_us, s.delta_bnd_us) > 0) {
+        emit(buf);
+    }
+    s.delta_calls = 0u;
+    s.delta_run_us = 0u;
+    s.delta_bnd_us = 0u;
+    s.last_emit_ms = now_ms;
+    s.emitted_once = true;
+}
+
+template <typename EmitFn>
+inline void record_litert_stat_step(
+    LiteRtPerfStat& s,
+    const char* sg,
+    const char* delegate,
+    uint64_t run_us,
+    uint64_t bnd_us,
+    int64_t now_ms,
+    EmitFn&& emit
+) noexcept {
+    if (s.initialized && now_ms - s.last_call_ms > 500) {
+        // Discard stale un-flushed tail deltas across an idle gap between capture sessions.
+        reset_litert_stat(s);
+    }
+    if (!s.initialized) {
+        s.initialized = true;
+        s.last_emit_ms = now_ms;
+    }
+    s.last_call_ms = now_ms;
+    s.delta_calls += 1u;
+    s.delta_run_us += run_us;
+    s.delta_bnd_us += bnd_us;
+    if (s.delta_calls > 0u && (!s.emitted_once || now_ms - s.last_emit_ms >= 250)) {
+        flush_litert_stat(s, sg, delegate, now_ms, emit);
+    }
+}
+
+}  // namespace voice_litert
