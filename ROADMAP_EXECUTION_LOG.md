@@ -130,16 +130,38 @@
 
 *(Note: `build/` / `build_optin_check/` verified under pinned ESP-IDF `v5.5.2` commit `30aaf64524299d3bde422ca9a2848090d1bc5d0f`. Zero physical hardware flashed.)*
 
+## Wave 4B — P2 Android Guardrails/WebGL2 Portrait & Watch Voice-Dial/Deskbot Upgrades
+
+- **Atomic Commits:**
+  1. `4bbcec2e01a56c95ada83ca29ad9f43833954467` — `feat(guard): add payment/password action guardrails and offline WebGL2 portrait`
+     - Upstream: `https://github.com/xisnn/Rurea` @ `4b4c5f298baab9ab82a5c1df35f17967264c5302` (`MIT`; strictly zero `tools/sandbox/` GPL utilities and zero character `.webp`/Live2D artwork copied).
+     - Added `app/src/main/java/com/example/data/guard/SensitiveActionGuard.kt` (three-tier `HARD_DENY` / `REQUIRE_CONFIRMATION` / `AUTONOMOUS` policy blocking payment/banking/wallet apps and URLs, password/OTP/CVV fields, security PIN keypads, zero-width/spaced disguised payment triggers, charge-bearing forms, self-UI writes, and unattended approval steps + SHA-256 `ScreenSnapshotGuard` stale-screen binding), `app/src/main/java/com/example/ui/portrait/OfflineWebGl2Portrait.kt`, `app/src/main/assets/portrait/webgl2_portrait.html` (strict `connect-src 'none'` / `default-src 'none'` offline procedural WebGL2 stage), and `SensitiveActionGuardTest.kt`.
+  2. `f92d11c4ea0942ab68f9eab8e3e5cbc3386a7757` — `feat(watch): add IMA ADPCM 0xA1 BLE codec and 410x502 radial voice dial`
+     - Upstream: `https://github.com/yuheng-66/esp32-voice-dial` @ `6d0e17cd49ae1d8894da49268cd5fd93ab81a9a8` (`MIT`; zero 1.75" board pins and zero `SpaceMonoVlw.h` SIL OFL 1.1 font data copied).
+     - Added `firmware/watch-esp32s3/components/voice_dial/` (`0xA1` 160-sample/86-byte IMA ADPCM BLE packet codec, zero-malloc SPSC PCM ring buffer, 410×502 radial touch voice/macro dial with 6.5° hysteresis and encrypted-BLE enforcement, and LVGL 9 renderer) + `test_voice_dial.c` + virtual simulator Scene 7 (`vsim_07_voice_dial_adpcm`).
+  3. `faebf9e72777a1368dea129dec474699b37d757b` — `feat(watch): add 410x502 Deskbot animated companion eye/face engine`
+     - Upstream: `https://github.com/summer-exe/deskbot` @ `1e1a80a3e0bfbbed5069594fa4bf2205e9b39421` (`Apache-2.0`; zero round-AMOLED/servo pins, zero Arduino glue, zero `narrowfont.h`, and zero Grok Voice / Wi-Fi / ntfy / OTA cloud code copied).
+     - Added `firmware/watch-esp32s3/components/deskbot_face/` (8-pose companion eye/face morphing with `easeOutBack` `c=1.7`, smooth cubic Hermite 180 ms blink, deterministic gaze saccades, QMI8658 IMU tilt float, and spherical lens projection mapped to 410×502 + LVGL 9 renderer) + `test_deskbot_face.c` + virtual simulator Scene 8 (`vsim_08_deskbot_face`).
+
+### Verification Log (Wave 4B)
+
+| UTC Timestamp | Command | Exit Code | Result Summary |
+| --- | --- | --- | --- |
+| `2026-12-30T18:47:41Z`–`18:50:36Z` | `bash gradlew --no-daemon --console=plain :app:assembleDebug :app:testDebugUnitTest --tests 'com.example.data.guard.SensitiveActionGuardTest' --tests 'com.example.data.npu.*' --tests 'com.example.data.tts.*'` | `0` | `BUILD SUCCESSFUL in 2m 54s` (`49 actionable tasks`; `SensitiveActionGuardTest` `6/6` + Wave 2 NPU/TTS tests all green) |
+| `2026-12-30T18:57:56Z`–`19:00:03Z` | `bash firmware/watch-esp32s3/host_test/run_host_tests.sh` | `0` | All C11 ASan/UBSan host suites passed (`downlink`: 149, `main.c`: 19, boot/pair: 19 scenarios, `board_lab_model`: 12, `downlink scope`: 159, `companion_protocol`: 1612, `sylkron power & gadgetbridge`: 53, `buzzlink & audio`: 47, `live_peer`: 59, `slate_cards`: 44, `test_voice_dial`: `35/35`, `test_deskbot_face`: `62/62`; 0 failures) |
+| `2026-12-30T18:57:56Z`–`19:00:03Z` | `SANITIZE=1 bash tools/watch-hud-sim/run_sim_tests.sh` | `0` | 0 warnings, ASan/UBSan clean; `test_hud_model` `39/39`; 10 somatic HUD + 8 virtual watch scenes (`vsim_01`..`vsim_08_deskbot_face`, all 8 pairwise distinct) exported and verified as 410×502 PNGs (`18 PNG screenshots`, zero `sips` dependency) |
+| `2026-12-30T18:57:56Z`–`19:00:03Z` | `idf.py -C firmware/watch-esp32s3 -D IDF_TARGET=esp32s3 build && idf.py -C firmware/watch-esp32s3 size-components` + `sdkconfig`/`dependencies.lock` assertions | `0` | `companion_watch.bin` `0x87d50` bytes (`556368` B, `0x782b0` / `47%` free of `0x100000`, well below 85% ceiling); `# CONFIG_COMPANION_WEBRTC_LIVE_PEER is not set`, `# CONFIG_COMPANION_SLATE_WIFI_DIRECT is not set`, `CONFIG_COMPANION_VOICE_DIAL=y`, `CONFIG_COMPANION_DESKBOT_FACE=y`; zero `esp_audio_codec`. |
+
 ## Windows-Host Verification Checklist (Decision 4)
 
-- [ ] Physical Pixel 10 Pro ADB / ARTEMIS live smoke runs (Wave 1 scripts; `/review`, `/memory off`, `/stats`).
+- [ ] Physical Pixel 10 Pro ADB / ARTEMIS live smoke runs (Wave 1 scripts; `/review`, `/memory off`, `/stats`, plus `SensitiveActionGuard` payment/password block verification and `OfflineWebGl2Portrait` WebView render check in airplane mode).
 - [ ] Physical Pixel 10 Pro on-device Tensor G5 (`laguna`) LiteRT / Bellbird Ming 3.0 `.bbpack` voice checks (Wave 2):
   1. Run `bash native/bellbird-bridge/scripts/build_android_arm64.sh` and stage `libalterego_bellbird_jni.so` into `app/src/main/jniLibs/arm64-v8a/libalterego_bellbird_jni.so` (alongside device-verified signed Ming 3.0 `.bbpack`/`.qtts` weights in `noBackupFilesDir/bellbird_models/`).
   2. Stage the single quantized Parakeet TDT 0.6B v3 LiteRT model into `noBackupFilesDir` and verify `AotCacheManager` writes/reuses the Tensor G5 AoT cache (`SDK_INT == 36` on-device JIT/AoT or GPU/CPU fallback vs `SDK_INT >= 37` precompiled path).
   3. Confirm airplane-mode / zero-cloud speech playback uses Bellbird Ming 3.0 (or Android `TextToSpeech` fallback when `.bbpack` is absent) and never issues Gemini cloud TTS requests unless explicitly opted in.
-- [ ] Physical Waveshare ESP32-S3-Touch-AMOLED-2.06 bench checks (**HOLD — do not flash without Keith's explicit approval**, Wave 3):
+- [ ] Physical Waveshare ESP32-S3-Touch-AMOLED-2.06 bench checks (**HOLD — do not flash without Keith's explicit approval**, Waves 3 & 4B):
   1. Verify flash map and back up existing NVS partition before any flash attempt.
-  2. After approved flash, verify LE SC single-bond pairing with Pixel 10 Pro `:ghost-link-lab`, unencrypted write rejection, `7b6a0003` `0xC1` Companion + `0xC2` Slate card delivery, and NVS scope-hold behavior on reboot.
+  2. After approved flash, verify LE SC single-bond pairing with Pixel 10 Pro `:ghost-link-lab`, unencrypted write rejection, `7b6a0003` `0xC1` Companion + `0xC2` Slate card delivery, `0xA1` IMA ADPCM mic framing / radial voice dial touch sectors, Deskbot 410×502 companion eye poses, and NVS scope-hold behavior on reboot.
   3. Verify CO5300 AMOLED dim-clock brightness, QMI8658 wrist-raise wake, PCF85063 RTC time sync, and ES7210/ES8311/NS4150B pinouts match `watch_board_pins.h` with live audio capture (`esphome/micro-opus` fixed-point).
   4. Leave `CONFIG_COMPANION_WEBRTC_LIVE_PEER=n` and `CONFIG_COMPANION_SLATE_WIFI_DIRECT=n` unless Wi-Fi opt-in bench testing is explicitly requested.
 - [ ] Local Windows/ZFS Sovereign Soul (`pdfctx`) verification (Wave 4 blueprint).
