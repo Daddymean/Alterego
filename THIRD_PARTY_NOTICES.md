@@ -37,6 +37,17 @@ This repository (`Daddymean/Alterego`) incorporates clean-room adaptations and s
   - `firmware/watch-esp32s3/components/watch_power/` — AMOLED active/dim-clock/sleep power FSM, QMI8658 wrist-raise detector, AXP2101 battery register decoder, PCF85063 BCD RTC codec, and shared I2C HAL (`SDA=15, SCL=14`) preserving verified Waveshare 2.06 pinouts.
   - `firmware/watch-esp32s3/components/gadgetbridge_ble/` — zero-cloud Gadgetbridge notification, call, media, and time-sync handlers gated strictly on bonded+encrypted BLE links.
 
+## scottli139/beecord & esphome/micro-opus
+
+- **Upstream URL:** https://github.com/scottli139/beecord
+- **Pinned Commit SHA:** `f407dca5dfd3ce852f2738ce5d2544540c113ec1`
+- **License:** Apache License 2.0 (`Apache-2.0`)
+- **Opus Dependency:** `esphome/micro-opus` (`^0.3.6`, https://github.com/esphome-libs/micro-opus, `Apache-2.0`). Explicitly does **not** link `espressif/esp_audio_codec` (Espressif Modified MIT).
+- **Ported / Adapted Components:**
+  - `firmware/watch-esp32s3/components/buzzlink_audio/` — CRC-16/CCITT-FALSE, BuzzLink v1 framing/reassembly (encrypted-BLE gated), ES7210/ES8311 capture lifecycle & I2S/PA wiring, and fixed-point Opus encoder wrapper.
+  - `firmware/watch-esp32s3/docs/BUZZLINK.md` and `firmware/watch-esp32s3/tools/ble_smoke.py`.
+  - `tools/watch-hud-sim/{virtual_watch_sim.c,bmp_to_png.py}` — Linux-compatible virtual-device LVGL 9 CI simulator replacing macOS `sips`.
+
 ## Google LiteRT & LiteRT-LM
 
 - **Artifacts:** `com.google.ai.edge.litert:litert:2.4.2`, `com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.4.2`, `com.google.ai.edge.litertlm:litertlm-android:0.19.1`

@@ -1,4 +1,14 @@
 dependencies:
+  esphome/micro-opus:
+    component_hash: fa192a7bc21d7f3d2106c32a4273a2ccbee2840524eb5f98a79f984c7b7cbcab
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.4'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 0.3.6
   espressif/cmake_utilities:
     component_hash: 351350613ceafba240b761b4ea991e0f231ac7a9f59a9ee901f751bddc0bb18f
     dependencies:
@@ -66,12 +76,13 @@ dependencies:
       type: service
     version: 2.0.0
 direct_dependencies:
+- esphome/micro-opus
 - espressif/cmake_utilities
 - espressif/esp_lcd_touch
 - espressif/esp_lcd_touch_cst816s
 - espressif/esp_lcd_touch_ft5x06
 - idf
 - waveshare/esp_lcd_sh8601
-manifest_hash: bda826acd0f83e78527b59fc5784077f79815d4060e73c3097e1cbc926abea27
+manifest_hash: 8125e72d70ceb12de682601a83e6f75cf0eb4b24c8b2bfa8152a8b9de8ac4cb4
 target: esp32s3
 version: 2.0.0

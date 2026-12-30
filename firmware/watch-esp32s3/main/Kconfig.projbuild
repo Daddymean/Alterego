@@ -21,6 +21,13 @@ config COMPANION_AMOLED_DIM_CLOCK
         Enable AMOLED active/dim-clock/sleep power FSM and QMI8658 wrist-raise wake
         for Waveshare ESP32-S3-Touch-AMOLED-2.06.
 
+config COMPANION_BUZZLINK_AUDIO
+    bool "Encrypted BuzzLink sync & 2.06 ES7210/Opus audio pipeline"
+    default y
+    help
+        Enable ES7210/ES8311 capture lifecycle, fixed-point Opus encoding via
+        Apache-2.0 esphome/micro-opus, and BuzzLink v1 framing gated on encrypted BLE.
+
 choice COMPANION_WAKE_WORD_BACKEND
     prompt "Wake-word backend"
     default COMPANION_WAKE_WORD_NONE

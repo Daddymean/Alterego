@@ -1,0 +1,2 @@
+dependencies:
+  esphome/micro-opus: "^0.3.6"

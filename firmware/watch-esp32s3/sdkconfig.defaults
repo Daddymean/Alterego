@@ -25,3 +25,6 @@ CONFIG_COMPANION_WAKE_WORD_NONE=y
 
 # Extra headroom for the NimBLE host task: the phone->watch write path runs in it.
 CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=6144
+
+# Fixed-point Opus encoder (Apache-2.0 esphome/micro-opus; zero espressif/esp_audio_codec).
+CONFIG_OPUS_FLOATING_POINT=n
