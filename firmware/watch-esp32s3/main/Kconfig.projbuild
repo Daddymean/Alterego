@@ -28,6 +28,23 @@ config COMPANION_BUZZLINK_AUDIO
         Enable ES7210/ES8311 capture lifecycle, fixed-point Opus encoding via
         Apache-2.0 esphome/micro-opus, and BuzzLink v1 framing gated on encrypted BLE.
 
+config COMPANION_WEBRTC_LIVE_PEER
+    bool "Optional WebRTC/Opus live peer transport (Wi-Fi/IP opt-in)"
+    default n
+    help
+        Enable the bounded portable C11 WebRTC/Opus offerer transport adapted from
+        openai/openai-live-esp32 (Apache-2.0), wired to Waveshare 2.06 audio via
+        buzzlink_audio and esphome/micro-opus (no espressif/esp_audio_codec).
+        Disabled by default to preserve the BLE-only watch radio boundary.
+
+config COMPANION_WEBRTC_ICE_TRACE
+    bool "Log ICE consent diagnostics (no secrets/IPs)"
+    depends on COMPANION_WEBRTC_LIVE_PEER
+    default n
+    help
+        Log ICE/STUN consent validation flags and RTT metrics without logging
+        credentials, transaction IDs, or IP addresses.
+
 choice COMPANION_WAKE_WORD_BACKEND
     prompt "Wake-word backend"
     default COMPANION_WAKE_WORD_NONE

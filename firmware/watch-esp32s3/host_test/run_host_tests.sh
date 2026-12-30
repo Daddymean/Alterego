@@ -72,6 +72,15 @@ done
   "$here/test_buzzlink_audio.c" -lm -o "$build/test_buzzlink_audio"
 "$build/test_buzzlink_audio"
 
+"$cc" -std=c11 -Wall -Wextra -Werror -Wconversion -pedantic -O1 -g \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I "$here/../components/live_peer/include" \
+  -I "$here/../components/buzzlink_audio/include" \
+  "$here/../components/live_peer/live_peer.c" \
+  "$here/../components/buzzlink_audio/buzz_audio_watch.c" \
+  "$here/test_live_peer.c" -lm -o "$build/test_live_peer"
+"$build/test_live_peer"
+
 src="$root/app/src/main/java/com/example/data/companion"
 kotlin_srcs=("$src/CompanionEvent.kt" "$src/ble/CompanionBleProtocol.kt" "$src/ble/CompanionWireCodec.kt" "$here/kotlin/KotlinCrossCheck.kt")
 rm -rf "$build/kotlin"

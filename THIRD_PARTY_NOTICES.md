@@ -48,6 +48,15 @@ This repository (`Daddymean/Alterego`) incorporates clean-room adaptations and s
   - `firmware/watch-esp32s3/docs/BUZZLINK.md` and `firmware/watch-esp32s3/tools/ble_smoke.py`.
   - `tools/watch-hud-sim/{virtual_watch_sim.c,bmp_to_png.py}` — Linux-compatible virtual-device LVGL 9 CI simulator replacing macOS `sips`.
 
+## openai/openai-live-esp32
+
+- **Upstream URL:** https://github.com/openai/openai-live-esp32
+- **Pinned Commit SHA:** `4d7aacd963479d09f14b685946e8e4d0c42b8fa2`
+- **License:** Apache License 2.0 (`Apache-2.0`)
+- **Explicit Exclusions:** Does **not** link `espressif/esp_audio_codec` (Espressif Modified MIT field-of-use restriction) and does **not** copy 1.8"/1.75" board examples; 2.06 audio routes strictly through `buzzlink_audio` and `esphome/micro-opus` (`Apache-2.0`). Disabled by default (`CONFIG_COMPANION_WEBRTC_LIVE_PEER=n`).
+- **Ported / Adapted Components:**
+  - `firmware/watch-esp32s3/components/live_peer/` — bounded portable C11 WebRTC/Opus offerer (RFC 5389 STUN, SDP offer/answer with mandatory SHA-256 fingerprint, RFC 7983 demux, RFC 3550 RTP/Opus 48 kHz packetizer/depacketizer, peer state machine, and 2.06 `buzz_audio_fsm_t` bridge) plus Kconfig-gated ESP-IDF shim.
+
 ## Google LiteRT & LiteRT-LM
 
 - **Artifacts:** `com.google.ai.edge.litert:litert:2.4.2`, `com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.4.2`, `com.google.ai.edge.litertlm:litertlm-android:0.19.1`
