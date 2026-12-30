@@ -23,6 +23,12 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaisesRegex(q.GateError,'launch_button: .*foreground'):
                 lab.wait(lambda n:q.tap_point(n,text='Chat with Grim'), stage='launch_button')
 
+    def test_observer_receipt_requires_pinned_primitive_and_nonrelease(self):
+        valid={'schema':1,'mode':'artemis_capture_primitive','upstream_revision':'351ca8422f7b5b54e80a9c1ce03a222e02415b6b','serial':q.SERIAL,'observer':'pass','artemis_engine':'not_run','width':1080,'height':2400,'pixel_sha256':'a'*64,'release_eligible':False}
+        self.assertEqual(q.validate_observer_receipt(valid),valid)
+        for bad in [dict(valid,serial='other'),dict(valid,upstream_revision='wrong'),dict(valid,release_eligible=True),dict(valid,artemis_engine='pass'),dict(valid,pixel_sha256='x'),dict(valid,width=0),dict(valid,raw_image='private')]:
+            with self.assertRaises(q.GateError): q.validate_observer_receipt(bad)
+
     def test_adb_install_status(self):
         for good in ['Success\n','Performing Streamed Install\nSuccess\n','Performing Push Install\r\nSuccess\r\n']:
             q.require_install_success(good)

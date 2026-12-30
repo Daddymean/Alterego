@@ -7,6 +7,8 @@ on:
       - 'tools/artemis_emulator.py'
       - 'tools/artemis_emulator_run.sh'
       - 'tests/test_artemis_emulator.py'
+      - 'tools/artemis_observer.py'
+      - 'tests/test_artemis_observer.py'
   workflow_dispatch:
     inputs:
       free_capacity_verified:
@@ -27,13 +29,13 @@ jobs:
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Daddymean/Alterego' &&
       github.event.pull_request.head.ref == 'qa/artemis-deterministic-emulator-20261229')
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - name: Host assertions
-        run: python3 -m unittest discover -s tests -p test_artemis_emulator.py -v
+        run: python3 -m unittest discover -s tests -p 'test_artemis_*.py' -v
       - name: Fetch pinned same-repository lab artifact (no secrets persisted)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -42,6 +44,30 @@ jobs:
           mkdir -p "$RUNNER_TEMP/artemis-qa"
           gh api repos/Daddymean/Alterego/actions/artifacts/17893288649/zip > "$RUNNER_TEMP/artemis-qa/lab.zip"
           echo '670827d6cbf68379ca268c0069f1c861a0945af510968fde3376634ee51f9fa0  '"$RUNNER_TEMP/artemis-qa/lab.zip" | sha256sum -c -
+      - name: Prepare pinned upstream capture dependencies (no device or credentials)
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/artemis-qa"
+          mkdir -p "$lab/deps-home" "$lab/upstream" "$lab/uv-bin"
+          env -i PATH=/usr/bin:/bin HOME="$lab/deps-home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+            git -C "$lab/upstream" init -q
+          env -i PATH=/usr/bin:/bin HOME="$lab/deps-home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+            git -C "$lab/upstream" fetch --depth=1 https://github.com/google/artemis.git 351ca8422f7b5b54e80a9c1ce03a222e02415b6b
+          env -i PATH=/usr/bin:/bin HOME="$lab/deps-home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+            git -C "$lab/upstream" -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
+          test "$(git -C "$lab/upstream" rev-parse HEAD)" = 351ca8422f7b5b54e80a9c1ce03a222e02415b6b
+          echo '2c63863dd5827482d7e206a887219c6438ce61dc494d9cc596f862378decc19a  '"$lab/upstream/uv.lock" | sha256sum -c -
+          env -i PATH=/usr/bin:/bin HOME="$lab/deps-home" curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --max-time 120 \
+            https://releases.astral.sh/github/uv/releases/download/0.13.15/uv-x86_64-unknown-linux-gnu.tar.gz -o "$lab/uv.tar.gz"
+          echo '0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab  '"$lab/uv.tar.gz" | sha256sum -c -
+          tar -xzf "$lab/uv.tar.gz" -C "$lab/uv-bin" --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
+          "$lab/uv-bin/uv" --version
+          cd "$lab/upstream"
+          env -i PATH=/usr/bin:/bin HOME="$lab/deps-home" UV_CACHE_DIR="$lab/uv-cache" UV_NO_PROGRESS=1 \
+            "$lab/uv-bin/uv" sync --locked --no-default-groups --no-install-workspace --no-build --no-managed-python --no-python-downloads --python /usr/bin/python3
+          test -x "$lab/upstream/.venv/bin/python"
+          echo '2c63863dd5827482d7e206a887219c6438ce61dc494d9cc596f862378decc19a  '"$lab/upstream/uv.lock" | sha256sum -c -
       - name: Prepare disposable Android emulator
         run: |
           set -euo pipefail
@@ -70,7 +96,7 @@ jobs:
           sudo -n ip netns exec "$ns" runuser -u "$(id -un)" -- env -i \
             PATH=/usr/bin:/bin HOME="$lab/home" ANDROID_SDK_ROOT="$sdk" \
             ANDROID_AVD_HOME="$lab/avd" QA_ARCHIVE="$lab/lab.zip" QA_APK="$lab/lab.apk" \
-            QA_PYTHON="$(command -v python3)" \
+            QA_PYTHON="$(command -v python3)" QA_ARTEMIS_ROOT="$lab/upstream" QA_ARTEMIS_PYTHON="$lab/upstream/.venv/bin/python" \
             timeout --kill-after=15s 8m bash tools/artemis_emulator_run.sh | tee "$lab/receipt.txt" || status=$?
           cat "$lab/receipt.txt" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"

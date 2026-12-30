@@ -91,6 +91,43 @@ def receipt(assertions, status):
     return {'schema':1,'mode':'deterministic_emulator','revision':REVISION,'artifact_id':ARTIFACT_ID,'apk_sha256':APK_SHA,'device_serial':SERIAL,'case':'grim-lab-restart','assertions':list(assertions),'device_status':status,'artemis_engine':'not_run','release_eligible':False}
 
 
+def validate_observer_receipt(data):
+    if not isinstance(data,dict) or set(data)!=set(('schema','mode','upstream_revision','serial','observer','artemis_engine','width','height','pixel_sha256','release_eligible')):
+        raise GateError('invalid observer receipt fields')
+    if (data['schema']!=1 or data['mode']!='artemis_capture_primitive' or
+        data['upstream_revision']!='351ca8422f7b5b54e80a9c1ce03a222e02415b6b' or
+        data['serial']!=SERIAL or data['observer']!='pass' or data['artemis_engine']!='not_run' or
+        data['release_eligible'] is not False or
+        any(type(data[k]) is not int or not 0<data[k]<=4096 for k in ('width','height')) or
+        not isinstance(data['pixel_sha256'],str) or not re.fullmatch('[0-9a-f]{64}',data['pixel_sha256'])):
+        raise GateError('invalid observer receipt values')
+    return data
+
+
+def run_observer(lab,python):
+    lab.focus()
+    require_packages(lab.device('shell','pm','list','packages','-3'),installed=True)
+    try:
+        result=subprocess.run([str(python),'-I',str(Path(__file__).with_name('artemis_observer.py').resolve())],
+                              capture_output=True,text=True,timeout=75,check=False)
+    finally:
+        lab.focus()
+        require_packages(lab.device('shell','pm','list','packages','-3'),installed=True)
+    # Never echo upstream output; accept only the final strict receipt.
+    lines=result.stdout.splitlines()
+    if not lines:
+        raise GateError('observer returned no receipt')
+    try:
+        data=json.loads(lines[-1])
+    except ValueError:
+        raise GateError('observer returned malformed receipt') from None
+    if result.returncode:
+        reason=data.get('reason_type','unknown') if isinstance(data,dict) else 'unknown'
+        if not isinstance(reason,str) or not re.fullmatch('[A-Za-z_]{1,60}',reason): reason='unknown'
+        raise GateError('observer failed: '+reason)
+    return validate_observer_receipt(data)
+
+
 def sha(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream,'sha256').hexdigest()
@@ -217,19 +254,27 @@ def main():
     p.add_argument('--archive',type=Path,required=True)
     p.add_argument('--apk',type=Path,required=True)
     p.add_argument('--adb',type=Path,required=True)
+    p.add_argument('--observer-python',type=Path)
     args=p.parse_args(); asserted=[]
     try:
         require_loopback([name for _,name in socket.if_nameindex()],Path('/proc/net/route').read_text())
         if any(os.environ.get(k) for k in ('ADB_SERVER_SOCKET','ANDROID_ADB_SERVER_ADDRESS','ANDROID_ADB_SERVER_PORT','GH_TOKEN','GITHUB_TOKEN','GOOGLE_API_KEY','OPENAI_API_KEY')):
             raise GateError('unexpected device routing or credentials in isolated process')
         extract(args.archive,args.apk)
-        run(Lab(args.adb),args.apk,asserted)
+        lab=Lab(args.adb)
+        run(lab,args.apk,asserted)
         print(json.dumps(receipt(asserted,'pass'),sort_keys=True))
     except (GateError, OSError, subprocess.TimeoutExpired, zipfile.BadZipFile, ET.ParseError) as e:
         print(json.dumps(receipt(asserted,'fail' if asserted else 'not_run'),sort_keys=True))
         # Do not emit raw screen text, shell stderr, environment, or sensitive paths.
         print('QA baseline stopped: '+(str(e) if isinstance(e,GateError) else type(e).__name__))
         return 1
+    if args.observer_python is not None:
+        try:
+            print(json.dumps(run_observer(lab,args.observer_python),sort_keys=True))
+        except (GateError,OSError,subprocess.TimeoutExpired) as e:
+            print('ARTEMIS capture primitive stopped: '+(str(e) if isinstance(e,GateError) else type(e).__name__))
+            return 1
     return 0
 
 

@@ -17,7 +17,11 @@ for ((i=0;i<90;i++)); do
   if [[ "$("$ADB" devices | awk 'NR>1 && NF {print $1,$2}')" == 'emulator-5554 device' ]] && [[ "$(timeout 5 "$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then
     # This is the only boot-time input; device is a fresh emulator in our namespace.
     "$ADB" -s "$SERIAL" shell wm dismiss-keyguard >/dev/null
-    "$QA_PYTHON" tools/artemis_emulator.py --archive "$QA_ARCHIVE" --apk "$QA_APK" --adb "$ADB"
+    args=(--archive "$QA_ARCHIVE" --apk "$QA_APK" --adb "$ADB")
+    if [[ -n "${QA_ARTEMIS_PYTHON:-}" ]]; then
+      args+=(--observer-python "$QA_ARTEMIS_PYTHON")
+    fi
+    "$QA_PYTHON" tools/artemis_emulator.py "${args[@]}"
     exit 0
   fi
   sleep 2
