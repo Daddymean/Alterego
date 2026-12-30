@@ -10,6 +10,8 @@
 #include "buzz_audio_watch.h"
 #include "buzz_proto.h"
 #include "gadgetbridge_ble.h"
+#include "slate_ble_transport.h"
+#include "slate_ui_lvgl.h"
 #include "watch_board_pins.h"
 #include "watch_power.h"
 
@@ -272,8 +274,71 @@ int main(int argc, char **argv)
     make_label(lv_screen_active(), "PWR: REJECT  TAP: ACCEPT", 0x7A8290u, 416);
     uint64_t h4 = capture_scene(dir, "vsim_04_incoming_call");
 
-    check(h1 != h2 && h1 != h3 && h1 != h4 && h2 != h3 && h2 != h4 && h3 != h4,
-          "all 4 virtual watch scenes pairwise distinct");
+    /* Scene 5: Declarative Slate JSON-to-LVGL cards over encrypted BLE 0xC2 */
+    slate_runtime_t slate_rt;
+    slate_runtime_init(&slate_rt);
+    static const char slate_cfg_msg[] =
+        "{\"op\":\"config\",\"config\":{\"schema\":1,\"home_page\":\"home\",\"pages\":["
+        "{\"id\":\"home\",\"title\":\"Slate Home\",\"tiles\":["
+        "{\"id\":\"t1\",\"type\":\"light\",\"label\":\"Desk Lamp\",\"col\":0,\"row\":0,\"w\":1,\"h\":1,\"provider\":\"ble\",\"resource\":\"desk_light\"},"
+        "{\"id\":\"t2\",\"type\":\"sensor\",\"label\":\"Studio\",\"col\":1,\"row\":0,\"w\":1,\"h\":1,\"provider\":\"ble\",\"resource\":\"room_temp\"},"
+        "{\"id\":\"t3\",\"type\":\"cover\",\"label\":\"Blinds\",\"col\":0,\"row\":1,\"w\":2,\"h\":1,\"provider\":\"ble\",\"resource\":\"shade_pos\"},"
+        "{\"id\":\"t4\",\"type\":\"scene\",\"label\":\"Focus\",\"col\":0,\"row\":2,\"w\":1,\"h\":1,\"provider\":\"ble\",\"resource\":\"focus_scene\"},"
+        "{\"id\":\"t5\",\"type\":\"status\",\"label\":\"Link\",\"col\":1,\"row\":2,\"w\":1,\"h\":1,\"provider\":\"ble\",\"resource\":\"phone_link\"}"
+        "]},"
+        "{\"id\":\"sys\",\"title\":\"Watch Health\",\"tiles\":["
+        "{\"id\":\"s1\",\"type\":\"sensor\",\"label\":\"Battery\",\"col\":0,\"row\":0,\"w\":2,\"h\":1,\"provider\":\"ble\",\"resource\":\"batt_pct\"},"
+        "{\"id\":\"s2\",\"type\":\"status\",\"label\":\"Radio\",\"col\":0,\"row\":1,\"w\":2,\"h\":1,\"provider\":\"ble\",\"resource\":\"radio_mode\"}"
+        "]}]}}";
+    uint8_t pkts[SLATE_BLE_MAX_CHUNKS][244];
+    size_t lens[SLATE_BLE_MAX_CHUNKS];
+    const char *slate_msgs[6] = {
+        slate_cfg_msg,
+        "{\"op\":\"state\",\"provider\":\"ble\",\"resource\":\"desk_light\",\"on\":true,\"level\":78}",
+        "{\"op\":\"state\",\"provider\":\"ble\",\"resource\":\"room_temp\",\"num\":21.5,\"unit\":\"C\"}",
+        "{\"op\":\"state\",\"provider\":\"ble\",\"resource\":\"shade_pos\",\"num\":60,\"unit\":\"%\"}",
+        "{\"op\":\"state\",\"provider\":\"ble\",\"resource\":\"phone_link\",\"text\":\"LE SC\"}",
+        "{\"op\":\"state\",\"provider\":\"ble\",\"resource\":\"batt_pct\",\"num\":88,\"unit\":\"%\"}"
+    };
+    for (size_t m = 0u; m < 6u; m++) {
+        size_t n = slate_ble_chunk_payload((const uint8_t *)slate_msgs[m], strlen(slate_msgs[m]),
+                                           (uint8_t)(m + 1u), 200u, &pkts[0][0], 244u,
+                                           SLATE_BLE_MAX_CHUNKS, lens);
+        slate_ble_status_t st = SLATE_BLE_ERR_FRAME;
+        for (size_t i = 0u; i < n; i++) {
+            st = slate_ble_on_downlink(&slate_rt, pkts[i], lens[i], true);
+        }
+        check(n > 0u && st == SLATE_BLE_OK, "slate BLE 0xC2 message applied");
+    }
+    check(slate_ui_render_page(lv_screen_active(), &slate_rt), "slate page 1 rendered");
+    uint64_t h5 = capture_scene(dir, "vsim_05_slate_cards_ble");
+
+    /* Scene 6: Slate page 2 switched over BLE + provider offline (stale dim state) */
+    const char *page2_msgs[2] = {
+        "{\"op\":\"page\",\"page\":\"sys\"}",
+        "{\"op\":\"provider\",\"provider\":\"ble\",\"status\":\"offline\"}"
+    };
+    for (size_t m = 0u; m < 2u; m++) {
+        size_t n = slate_ble_chunk_payload((const uint8_t *)page2_msgs[m], strlen(page2_msgs[m]),
+                                           (uint8_t)(m + 10u), 200u, &pkts[0][0], 244u,
+                                           SLATE_BLE_MAX_CHUNKS, lens);
+        slate_ble_status_t st = SLATE_BLE_ERR_FRAME;
+        for (size_t i = 0u; i < n; i++) {
+            st = slate_ble_on_downlink(&slate_rt, pkts[i], lens[i], true);
+        }
+        check(n > 0u && st == SLATE_BLE_OK, "slate page2/offline message applied");
+    }
+    check(slate_ui_render_page(lv_screen_active(), &slate_rt), "slate page 2 stale rendered");
+    uint64_t h6 = capture_scene(dir, "vsim_06_slate_page2_stale");
+
+    uint64_t hashes[6] = {h1, h2, h3, h4, h5, h6};
+    bool all_distinct = true;
+    for (int i = 0; i < 6; i++) {
+        for (int j = i + 1; j < 6; j++) {
+            if (hashes[i] == hashes[j]) all_distinct = false;
+        }
+    }
+    check(all_distinct, "all 6 virtual watch scenes pairwise distinct");
 
     printf("virtual watch sim: %d failures\n", s_failures);
     return s_failures == 0 ? 0 : 1;

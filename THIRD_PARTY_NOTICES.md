@@ -57,6 +57,15 @@ This repository (`Daddymean/Alterego`) incorporates clean-room adaptations and s
 - **Ported / Adapted Components:**
   - `firmware/watch-esp32s3/components/live_peer/` — bounded portable C11 WebRTC/Opus offerer (RFC 5389 STUN, SDP offer/answer with mandatory SHA-256 fingerprint, RFC 7983 demux, RFC 3550 RTP/Opus 48 kHz packetizer/depacketizer, peer state machine, and 2.06 `buzz_audio_fsm_t` bridge) plus Kconfig-gated ESP-IDF shim.
 
+## mateuszsikora/slate
+
+- **Upstream URL:** https://github.com/mateuszsikora/slate
+- **Pinned Commit SHA:** `df92781b02f48c96a5254f47443eecc3285672a5`
+- **License:** MIT License (`MIT`)
+- **Explicit Exclusions:** Home Assistant/ESPHome server components and external font files were excluded; Wi-Fi HTTP/WS direct provider is gated off by default (`CONFIG_COMPANION_SLATE_WIFI_DIRECT=n`). Default watch transport is Alterego's encrypted BLE downlink (`7b6a0003`, magic `0xC2`).
+- **Ported / Adapted Components:**
+  - `firmware/watch-esp32s3/components/slate_cards/` — zero-malloc declarative config parser, provider-neutral bound state store, 410×502 tile layout geometry, encrypted BLE `0xC2` chunked transport, and LVGL 9 renderer (`slate_ui_lvgl.c`, built in `tools/watch-hud-sim/`).
+
 ## Google LiteRT & LiteRT-LM
 
 - **Artifacts:** `com.google.ai.edge.litert:litert:2.4.2`, `com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.4.2`, `com.google.ai.edge.litertlm:litertlm-android:0.19.1`

@@ -45,6 +45,20 @@ config COMPANION_WEBRTC_ICE_TRACE
         Log ICE/STUN consent validation flags and RTT metrics without logging
         credentials, transaction IDs, or IP addresses.
 
+config COMPANION_SLATE_BLE_CARDS
+    bool "Declarative Slate JSON-to-LVGL cards over encrypted BLE 7b6a0003"
+    default y
+    help
+        Enable transport-agnostic declarative Slate card config/state/layout
+        fed over the encrypted BLE downlink (7b6a0003, frame magic 0xC2).
+
+config COMPANION_SLATE_WIFI_DIRECT
+    bool "Optional Slate Wi-Fi HTTP/WS direct provider (opt-in)"
+    default n
+    help
+        Enable optional HTTP/WebSocket direct state injection for Slate cards.
+        Disabled by default to preserve the BLE-only watch radio boundary.
+
 choice COMPANION_WAKE_WORD_BACKEND
     prompt "Wake-word backend"
     default COMPANION_WAKE_WORD_NONE

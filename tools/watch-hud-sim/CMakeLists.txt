@@ -42,12 +42,18 @@ add_executable(virtual_watch_sim
   "${FW_COMP_DIR}/gadgetbridge_ble/gadgetbridge_ble.c"
   "${FW_COMP_DIR}/buzzlink_audio/buzz_crc16.c"
   "${FW_COMP_DIR}/buzzlink_audio/buzz_proto.c"
-  "${FW_COMP_DIR}/buzzlink_audio/buzz_audio_watch.c")
+  "${FW_COMP_DIR}/buzzlink_audio/buzz_audio_watch.c"
+  "${FW_COMP_DIR}/slate_cards/slate_config.c"
+  "${FW_COMP_DIR}/slate_cards/slate_state.c"
+  "${FW_COMP_DIR}/slate_cards/slate_layout.c"
+  "${FW_COMP_DIR}/slate_cards/slate_ble_transport.c"
+  "${FW_COMP_DIR}/slate_cards/slate_ui_lvgl.c")
 target_include_directories(virtual_watch_sim PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}
   "${FW_COMP_DIR}/watch_power/include"
   "${FW_COMP_DIR}/gadgetbridge_ble/include"
-  "${FW_COMP_DIR}/buzzlink_audio/include")
+  "${FW_COMP_DIR}/buzzlink_audio/include"
+  "${FW_COMP_DIR}/slate_cards/include")
 target_compile_options(virtual_watch_sim PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(virtual_watch_sim PRIVATE lvgl m)
 

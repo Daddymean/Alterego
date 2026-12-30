@@ -81,6 +81,17 @@ done
   "$here/test_live_peer.c" -lm -o "$build/test_live_peer"
 "$build/test_live_peer"
 
+"$cc" -std=c11 -Wall -Wextra -Werror -Wconversion -pedantic -O1 -g \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I "$here/../components/slate_cards/include" \
+  -I "$here/../components/watch_power/include" \
+  "$here/../components/slate_cards/slate_config.c" \
+  "$here/../components/slate_cards/slate_state.c" \
+  "$here/../components/slate_cards/slate_layout.c" \
+  "$here/../components/slate_cards/slate_ble_transport.c" \
+  "$here/test_slate_cards.c" -lm -o "$build/test_slate_cards"
+"$build/test_slate_cards"
+
 src="$root/app/src/main/java/com/example/data/companion"
 kotlin_srcs=("$src/CompanionEvent.kt" "$src/ble/CompanionBleProtocol.kt" "$src/ble/CompanionWireCodec.kt" "$here/kotlin/KotlinCrossCheck.kt")
 rm -rf "$build/kotlin"

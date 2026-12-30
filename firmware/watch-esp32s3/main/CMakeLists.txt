@@ -1,6 +1,6 @@
 set(sources "main.c" "ble_gatt_server.c" "wake_word_engine.c" "companion_downlink_app.c")
 set(includes ".")
-set(requirements companion_protocol watch_power gadgetbridge_ble buzzlink_audio live_peer bt nvs_flash esp_timer esp_driver_gpio)
+set(requirements companion_protocol watch_power gadgetbridge_ble buzzlink_audio live_peer slate_cards bt nvs_flash esp_timer esp_driver_gpio)
 if(CONFIG_COMPANION_BOARD_LAB)
     list(APPEND sources "board_lab.c" "board_lab_model.c" "../../watch-board-lab/main/lab_model.c")
     list(APPEND includes "../../watch-board-lab/main")
