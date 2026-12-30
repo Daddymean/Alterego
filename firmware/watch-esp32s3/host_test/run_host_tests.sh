@@ -54,6 +54,15 @@ done
 "$build/test_downlink_scope"
 "$build/test_companion_protocol"
 
+"$cc" -std=c11 -Wall -Wextra -Werror -Wconversion -pedantic -O1 -g \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I "$here/../components/watch_power/include" \
+  -I "$here/../components/gadgetbridge_ble/include" \
+  "$here/../components/watch_power/watch_power.c" \
+  "$here/../components/gadgetbridge_ble/gadgetbridge_ble.c" \
+  "$here/test_sylkron_power_gb.c" -lm -o "$build/test_sylkron_power_gb"
+"$build/test_sylkron_power_gb"
+
 src="$root/app/src/main/java/com/example/data/companion"
 kotlin_srcs=("$src/CompanionEvent.kt" "$src/ble/CompanionBleProtocol.kt" "$src/ble/CompanionWireCodec.kt" "$here/kotlin/KotlinCrossCheck.kt")
 rm -rf "$build/kotlin"

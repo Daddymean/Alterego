@@ -7,6 +7,19 @@ config COMPANION_BOARD_LAB
         Enable a fixed synthetic status display and touch TAP target.
         No dynamic UI, raw text display, wake word or automatic bond clear.
 
+config COMPANION_GADGETBRIDGE_BLE
+    bool "Encrypted Gadgetbridge BLE handlers (zero-cloud)"
+    default y
+    help
+        Enable notification, call, media, and RTC time-sync handlers gated strictly
+        on bonded and encrypted BLE links. Weather/Open-Meteo is excluded.
+
+config COMPANION_AMOLED_DIM_CLOCK
+    bool "AMOLED dim-clock and tap/button/wrist wake"
+    default y
+    help
+        Enable AMOLED active/dim-clock/sleep power FSM and QMI8658 wrist-raise wake
+        for Waveshare ESP32-S3-Touch-AMOLED-2.06.
 
 choice COMPANION_WAKE_WORD_BACKEND
     prompt "Wake-word backend"
