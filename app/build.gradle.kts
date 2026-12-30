@@ -23,6 +23,10 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
+  androidResources {
+    noCompress += listOf("tflite", "litertlm", "bbpack", "qtts")
+  }
+
   signingConfigs {
     create("release") {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
@@ -93,6 +97,11 @@ dependencies {
   implementation(libs.coil.compose)
   implementation(libs.converter.moshi)
   implementation("com.google.mlkit:genai-prompt:1.0.0")
+  runtimeOnly(libs.litert)
+  runtimeOnly(libs.litert.npu.runtime.google.tensor)
+  runtimeOnly(libs.litertlm.android) {
+    exclude(group = "org.jetbrains.kotlin", module = "kotlin-reflect")
+  }
   implementation(libs.firebase.ai)
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)
