@@ -48,9 +48,8 @@ private fun isLowercaseWordCodePoint(cp: Int): Boolean {
         type in CharCategory.DECIMAL_DIGIT_NUMBER.value..CharCategory.OTHER_NUMBER.value
 }
 
-private fun words(text: String): Set<String> {
+private fun words(text: String): Set<String> = buildSet {
     val lower = text.lowercase(Locale.ROOT)
-    val tokens = linkedSetOf<String>()
     var start = -1
     var i = 0
     while (i < lower.length) {
@@ -58,13 +57,12 @@ private fun words(text: String): Set<String> {
         if (isLowercaseWordCodePoint(cp)) {
             if (start < 0) start = i
         } else if (start >= 0) {
-            tokens.add(lower.substring(start, i))
+            add(lower.substring(start, i))
             start = -1
         }
         i += Character.charCount(cp)
     }
-    if (start >= 0) tokens.add(lower.substring(start))
-    return tokens
+    if (start >= 0) add(lower.substring(start))
 }
 
 // Only for replies from the last three turns, all included in the six-turn

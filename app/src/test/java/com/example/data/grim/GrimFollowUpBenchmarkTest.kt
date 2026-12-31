@@ -18,7 +18,8 @@ class GrimFollowUpBenchmarkTest {
         runBlocking {
             for (n in listOf(60, 20, 3, 1)) {
                 val kinds = listOf("five", "six", "single", "repeat", "punctuation", "unicode",
-                    "unicodeFirst", "unicodeMiddle", "supplementary", "numbers", "unicodeRepeat")
+                    "unicodeFirst", "unicodeMiddle", "supplementary", "numbers", "unicodeRepeat",
+                    "duplicates", "eight", "nine", "sixteen")
                 for (kind in kinds) {
                     fun questions(turn: Int, count: Int = n) = (1..count).joinToString(" ") {
                         when (kind) {
@@ -30,6 +31,10 @@ class GrimFollowUpBenchmarkTest {
                             "unicodeMiddle" -> "Can lot$turn 東京$turn item$it sell in?"
                             "supplementary" -> "Can lot$turn item$it sell in 𠀀$turn?"
                             "numbers" -> "Can lot$turn item$it sell in Ⅷ½$turn?"
+                            "duplicates" -> "Can CAN lot$turn item$it sell sell in area$turn?"
+                            "eight" -> "Can lot$turn item$it sell in area$turn by Friday?"
+                            "nine" -> "Can lot$turn item$it sell in area$turn by next Friday?"
+                            "sixteen" -> "Lot$turn item$it " + ('a'..'n').joinToString(" ") { c -> "$c$turn" } + "?"
                             else -> "Can lot$turn item$it sell locally?"
                         }
                     }

@@ -46,6 +46,29 @@ class GrimSimilarityTest {
         assertFalse(history.isRepeated("a b c d e f g i j k?"))
     }
 
+    @Test fun duplicatesAndEqualHashesStayDistinctAcrossSetSizes() {
+        // These distinct lowercase tokens have the same String hash.
+        assertEquals("an".hashCode(), "c0".hashCode())
+        for (n in listOf(2, 7, 8, 9, 16, 64)) {
+            val unique = listOf("an", "c0") + List(n - 2) { "item$it" }
+            val question = (unique + unique.asReversed() + "AN").joinToString(" ") + "?"
+            val prior = unique.toSet()
+            assertTrue(isRepeated(question, listOf(prior)))
+            assertTrue(isRepeated(question, List(16) { emptySet<String>() } + listOf(prior)))
+            assertFalse(isRepeated(question, listOf(unique.take(n / 2).toSet())))
+        }
+    }
+
+    @Test fun ninthWordAndLaterWordsAffectTheExactSimilarityBoundary() {
+        // A shared eight-word prefix alone must not determine the outcome.
+        val prefix = "a b c d e f g h"
+        val older = ("$prefix i j k l").split(" ").toSet()
+        val history = List(16) { emptySet<String>() } + listOf(older)
+        assertFalse(isRepeated("$prefix a h?", history)) // 8/12
+        assertTrue(isRepeated("$prefix a h i i?", history)) // 9/12
+        assertFalse(isRepeated("$prefix a h i i m?", history)) // 9/13
+    }
+
     @Test fun exactShortQuestionsAndInclusiveThreshold() {
         val short = listOf(setOf("how", "much"))
         assertTrue(isRepeated("MUCH, how much?", short))

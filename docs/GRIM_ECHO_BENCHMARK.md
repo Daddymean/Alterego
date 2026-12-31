@@ -560,3 +560,34 @@ The word scanner keeps whole-string ROOT lowercasing. Its boundaries
 follow the letter and number categories in the existing regex, including
 supplementary characters. The separate history filter still uses the
 regex to check for the existence of a word.
+
+## Question word-set allocation on December 31, 2026
+
+Compare against `027cccb889fdb3dbe0af7c447a21af4ee4e50711`. Use this
+revision's GrimFollowUpBenchmarkTest.kt on both checkouts. With the same
+toolchain on each, run
+
+```sh
+GRIM_BENCHMARK=1 bash gradlew --no-daemon :app:testDebugUnitTest --rerun-tasks \
+  --tests 'com.example.data.grim.GrimFollowUpBenchmarkTest.benchmarkDenseSimilarity' --info
+```
+
+The duplicates fixture repeats tokens with and without case changes.
+The eight, nine and sixteen fixtures exercise increasing numbers of
+distinct words. Check both sides of collection growth because savings
+on short questions may disappear as the set grows. No token count is
+a matching limit. Every turn checks the reply and generation count.
+
+For each revision use five fresh JVMs in AB BA AB BA AB order and the
+December 30 suite plus the four new 60-question cases (36 total).
+Keep direct and single critical. Compare the thread's allocated bytes
+per scripted turn and elapsed microseconds in separate paired reports,
+lower is better for each. Use the same fixtures, order and 51 measured
+turns per case after warmup. Retain thread CPU and smaller histories as
+diagnostics. If allocation counters are unavailable, report the gap.
+The synthetic cases share inputs and the tests are exploratory.
+
+The goal is less allocation in words() while preparing the six-turn
+question history. The JVM allocation counter includes temporary objects
+and does not measure peak heap, retained data, Android process memory
+or battery use. No model inference or device history is required.
