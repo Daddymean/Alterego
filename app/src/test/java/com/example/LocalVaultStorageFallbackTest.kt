@@ -12,6 +12,7 @@ import com.example.util.configureAppCheck
 import com.google.firebase.FirebaseApp
 import java.io.File
 import java.lang.reflect.Proxy
+import java.nio.file.Files
 import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
@@ -25,6 +26,7 @@ class LocalVaultStorageFallbackTest {
     private lateinit var context: Context
     private fun prefs() = context.getSharedPreferences(LocalVaultProfile.PREFS_NAME, Context.MODE_PRIVATE)
     private fun file() = File(File(context.applicationInfo.dataDir, "shared_prefs"), LocalVaultProfile.PREFS_NAME + ".xml")
+    private fun veto() = File(context.filesDir, "alterego_local_vault_cloud_consent_pending")
 
     @Before
     fun setUp() {
@@ -32,6 +34,7 @@ class LocalVaultStorageFallbackTest {
         prefs().edit().clear().commit()
         file().parentFile?.mkdirs()
         file().delete()
+        veto().delete()
         context.getSharedPreferences("existing_install", Context.MODE_PRIVATE).edit().putInt("x", 1).commit()
         LocalVaultProfile.resetFileChecksForTests()
     }
@@ -42,6 +45,7 @@ class LocalVaultStorageFallbackTest {
         LocalVaultProfile.firebaseConfiguredOverrideForTests = null
         FirebaseApp.getApps(context).toList().forEach { it.delete() }
         prefs().edit().clear().commit()
+        veto().delete()
         LocalVaultProfile.resetFileChecksForTests()
     }
 
@@ -171,6 +175,132 @@ class LocalVaultStorageFallbackTest {
         LocalVaultProfile.preferencesForTests = null
         LocalVaultProfile.resetFileChecksForTests()
         assertTrue(LocalVaultProfile.isCloudBlocked(context))
+    }
+
+
+    @Test
+    fun markerSymlinkCannotDamageAnotherPrivateFileOrEnableCloud() {
+        assertTrue(LocalVaultProfile.setLocalSelected(context, true))
+        LocalVaultProfile.firebaseConfiguredOverrideForTests = true
+        val target = File(context.filesDir, "synthetic-marker-target")
+        target.writeText("synthetic data must remain unchanged")
+        Files.createSymbolicLink(veto().toPath(), target.toPath())
+        try {
+            val enabled = LocalVaultProfile.setLocalSelected(context, false)
+            assertEquals("synthetic data must remain unchanged", target.readText())
+            assertFalse(enabled)
+            assertTrue(Files.isSymbolicLink(veto().toPath()))
+            assertTrue(LocalVaultProfile.isCloudBlocked(context))
+        } finally {
+            Files.deleteIfExists(veto().toPath())
+            target.delete()
+        }
+    }
+
+    @Test
+    fun danglingVetoIsNotMistakenForAnAbsentMarker() {
+        val target = File(context.filesDir, "nonexistent-synthetic-marker-target")
+        assertFalse(target.exists())
+        Files.createSymbolicLink(veto().toPath(), target.toPath())
+        try {
+            // File.exists() is false for a dangling symlink, but presence of
+            // this unrecognized marker entry must veto stale Cloud values.
+            assertFalse(veto().exists())
+            assertTrue(prefs().edit().putString(LocalVaultProfile.KEY_MODE, LocalVaultProfile.MODE_CLOUD)
+                .putBoolean(LocalVaultProfile.KEY_LOCAL_SELECTED, false).commit())
+            LocalVaultProfile.firebaseConfiguredOverrideForTests = true
+            LocalVaultProfile.resetFileChecksForTests()
+            assertTrue(LocalVaultProfile.isCloudBlocked(context))
+            assertFalse(LocalVaultProfile.setLocalSelected(context, false))
+            assertFalse(target.exists())
+        } finally {
+            Files.deleteIfExists(veto().toPath())
+            target.delete()
+        }
+    }
+
+    @Test
+    fun uninspectableMarkerDirectoryDoesNotAuthorizeCloud() {
+        val notDirectory = File(context.filesDir, "synthetic-marker-parent")
+        notDirectory.writeText("not a directory")
+        val unavailable = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir(): File = notDirectory
+        }
+        try {
+            assertTrue(prefs().edit().putString(LocalVaultProfile.KEY_MODE, LocalVaultProfile.MODE_CLOUD)
+                .putBoolean(LocalVaultProfile.KEY_LOCAL_SELECTED, false).commit())
+            LocalVaultProfile.firebaseConfiguredOverrideForTests = true
+            LocalVaultProfile.resetFileChecksForTests()
+            assertTrue(LocalVaultProfile.isCloudBlocked(unavailable))
+        } finally {
+            notDirectory.delete()
+        }
+    }
+
+    @Test
+    fun markerCreationFailureNeverAttemptsCloudWrite() {
+        assertTrue(LocalVaultProfile.setLocalSelected(context, true))
+        assertTrue(veto().mkdir())
+        LocalVaultProfile.firebaseConfiguredOverrideForTests = true
+        var cloudAttempts = 0
+        LocalVaultProfile.preferencesForTests = interceptModeCommit(prefs()) { selected, editor ->
+            if (selected == false) cloudAttempts++
+            editor.commit()
+        }
+        try {
+            assertFalse(LocalVaultProfile.setLocalSelected(context, false))
+            assertEquals(0, cloudAttempts)
+            assertTrue(LocalVaultProfile.isCloudBlocked(context))
+            assertTrue(veto().isDirectory)
+        } finally {
+            veto().delete()
+        }
+    }
+
+    @Test
+    fun markerRemovalFailureRevertsCloudChoiceAndRetainsVeto() {
+        assertTrue(LocalVaultProfile.setLocalSelected(context, true))
+        val real = prefs()
+        val dir = context.filesDir
+        LocalVaultProfile.firebaseConfiguredOverrideForTests = true
+        LocalVaultProfile.preferencesForTests = interceptModeCommit(real) { selected, editor ->
+            val committed = editor.commit()
+            if (selected == false) assertTrue(dir.setWritable(false, false))
+            committed
+        }
+        try {
+            assertFalse(LocalVaultProfile.setLocalSelected(context, false))
+            assertTrue(veto().exists())
+            assertTrue(LocalVaultProfile.isCloudBlocked(context))
+            assertEquals(LocalVaultProfile.MODE_LOCAL, real.getString(LocalVaultProfile.KEY_MODE, null))
+        } finally {
+            dir.setWritable(true, true)
+        }
+    }
+
+    @Test
+    fun reentrantPreferenceListenerCannotSeeCloudBeforeConsentCompletes() {
+        assertTrue(LocalVaultProfile.setLocalSelected(context, true))
+        LocalVaultProfile.firebaseConfiguredOverrideForTests = true
+        val real = prefs()
+        var blockedInListener: Boolean? = null
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
+            if (key == LocalVaultProfile.KEY_MODE &&
+                p.getString(LocalVaultProfile.KEY_MODE, null) == LocalVaultProfile.MODE_CLOUD
+            ) {
+                blockedInListener = LocalVaultProfile.isCloudBlocked(context)
+            }
+        }
+        real.registerOnSharedPreferenceChangeListener(listener)
+        try {
+            assertTrue(LocalVaultProfile.setLocalSelected(context, false))
+            assertEquals(true, blockedInListener)
+            assertTrue(LocalVaultProfile.isCloudModeActive(context))
+            assertFalse(veto().exists())
+        } finally {
+            real.unregisterOnSharedPreferenceChangeListener(listener)
+        }
     }
 
     @Test
