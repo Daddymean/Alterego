@@ -30,6 +30,8 @@ class FirestoreCloudRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
 ) {
+    private val session = CloudRuntime.session.value
+
     init {
         CloudRuntime.registerFirestore(db)
     }
@@ -42,6 +44,9 @@ class FirestoreCloudRepository(
     private fun requireCloudMode() {
         if (LocalVaultProfile.isCloudBlockedForProcess()) {
             throw LocalModeCloudAccessException()
+        }
+        check(session == CloudRuntime.session.value) {
+            "This cloud session has ended. Reopen cloud sync to continue."
         }
     }
 

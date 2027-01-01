@@ -14,6 +14,22 @@ enum class OperationType(val value: String) {
     WRITE("write"),
 }
 
+/** Keeps known collection names; document IDs, including the user's UID, are never logged. */
+internal fun redactFirestorePath(path: String?): String? {
+    if (path == null) return null
+    val parts = path.split('/').filter { it.isNotEmpty() }
+    if (parts.isEmpty()) return ""
+    if (parts[0] != "users") return "[redacted]"
+    val collections = setOf("journalEntries", "moodLogs", "memories")
+    return parts.mapIndexed { i, part ->
+        when {
+            i == 0 -> "users"
+            i % 2 == 0 && part in collections -> part
+            else -> "[redacted]"
+        }
+    }.joinToString("/")
+}
+
 fun handleFirestoreError(
     exception: Throwable,
     operationType: OperationType,
@@ -24,10 +40,21 @@ fun handleFirestoreError(
         ?: causes.firstOrNull { it !is CancellationException }
         ?: exception
 
+    var message = rootError.message ?: rootError.toString()
+    // Exception messages may also contain the document path.
+    if (path != null) {
+        val parts = path.split('/').filter { it.isNotEmpty() }
+        parts.forEachIndexed { i, part ->
+            if (i % 2 == 1 || parts[0] != "users") {
+                message = message.replace(part, "[redacted]")
+            }
+        }
+    }
+
     val errorInfoJson = JSONObject().apply {
-        put("error", rootError.message ?: rootError.toString())
+        put("error", message)
         put("operationType", operationType.value)
-        put("path", path)
+        put("path", redactFirestorePath(path))
     }
 
     val jsonString = errorInfoJson.toString()

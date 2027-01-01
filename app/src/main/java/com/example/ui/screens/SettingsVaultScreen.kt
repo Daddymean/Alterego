@@ -976,6 +976,8 @@ internal fun LocalVaultProfileCard(
 ) {
     var confirmCloud by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    val cleanup by com.example.util.CloudRuntime.cleanup.collectAsState()
+    val cardContext = LocalContext.current
     Card(
         modifier = Modifier.fillMaxWidth().testTag("local_vault_profile_card"),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
@@ -990,11 +992,37 @@ internal fun LocalVaultProfileCard(
                         "by a separate device lock in this mode.",
                     modifier = Modifier.testTag("local_vault_profile_status")
                 )
+                if (cleanup.running > 0) {
+                    Text(
+                        "Clearing the cached cloud copy…",
+                        modifier = Modifier.testTag("cloud_cleanup_running")
+                    )
+                }
+                val cleanupError = cleanup.error ?: remember(cleanup) {
+                    if (com.example.util.CloudRuntime.hasPendingCleanup(cardContext)) {
+                        "A previous cloud cleanup did not finish."
+                    } else null
+                }
+                if (cleanup.running == 0 && cleanupError != null) {
+                    Text(
+                        cleanupError + " You can retry the cleanup here.",
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("cloud_cleanup_error")
+                    )
+                    OutlinedButton(
+                        onClick = { com.example.util.CloudRuntime.startEnterLocalMode(cardContext.applicationContext) },
+                        modifier = Modifier.testTag("settings_retry_cloud_cleanup")
+                    ) { Text("Retry cleanup") }
+                }
+                cleanup.message?.let {
+                    Text(it, modifier = Modifier.testTag("cloud_cleanup_success"))
+                }
                 if (firebaseConfigured) {
                     Text(
                         "If you were signed in before switching, that Google sign-in stays saved on this " +
                             "device until you sign out below. Switching to Local drops cloud changes that " +
-                            "had not been uploaded yet and clears the cached cloud copy; your local journal is kept."
+                            "had not been uploaded yet and clears the cached cloud copy; your local journal is kept. " +
+                            "To sign out or clear the cache after a restart, use Sign out and clear cloud cache below."
                     )
                 }
                 if (onOpenOfflineGrim != null) {
@@ -1019,6 +1047,7 @@ internal fun LocalVaultProfileCard(
                     if (onLeaveLocalProfile != null) {
                         OutlinedButton(
                             onClick = { confirmCloud = true },
+                            enabled = cleanup.running == 0,
                             modifier = Modifier.testTag("enable_cloud_sync")
                         ) {
                             Text("Turn on cloud sync (sign in)")
@@ -1027,6 +1056,7 @@ internal fun LocalVaultProfileCard(
                     if (onSignOutAndClearCloudCache != null) {
                         OutlinedButton(
                             onClick = { confirmClear = true },
+                            enabled = cleanup.running == 0,
                             modifier = Modifier.testTag("sign_out_clear_cloud_cache")
                         ) {
                             Text("Sign out and clear cloud cache")
@@ -1064,6 +1094,7 @@ internal fun LocalVaultProfileCard(
             confirmButton = {
                 TextButton(
                     onClick = { confirmCloud = false; onLeaveLocalProfile() },
+                    enabled = cleanup.running == 0,
                     modifier = Modifier.testTag("confirm_cloud_sync")
                 ) { Text("Turn on cloud sync") }
             },

@@ -2,7 +2,9 @@ package com.example.util
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Xml
 import java.io.File
+import org.xmlpull.v1.XmlPullParser
 
 /**
  * Local Vault Profile: the full AlterEgo app running on device-local storage,
@@ -37,15 +39,25 @@ object LocalVaultProfile {
 
     /** Supplies the application Context for components that have none. Called from every entry point. */
     fun install(context: Context) {
-        // Keep the Context itself: its applicationContext can be a different object
-        // (e.g. under Robolectric) whose SharedPreferences are not the same store.
-        appContext = context
+        // Never retain an Activity or Service in this static object.
+        appContext = context.applicationContext
     }
 
     internal fun installedContext(): Context? = appContext
 
+    /** Simulates a new process reading the preferences file again. */
+    @Synchronized
+    internal fun resetFileChecksForTests() {
+        checkedFiles.clear()
+        failedMigrationFiles.clear()
+    }
+
+    @Volatile
+    internal var preferencesForTests: SharedPreferences? = null
+
     private fun prefs(context: Context): SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        preferencesForTests ?: context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
 
     /** True if this install already had app data before the storage mode was recorded. */
     internal fun looksLikeExistingInstall(context: Context): Boolean {
@@ -61,11 +73,98 @@ object LocalVaultProfile {
         }
     }
 
+    // Paths checked at the first read in this process, and paths whose initial
+    // decision could not be persisted. The latter stay Local until a write succeeds.
+    private val checkedFiles = mutableSetOf<String>()
+    private val failedMigrationFiles = mutableSetOf<String>()
+
+    private fun prefsDir(context: Context) =
+        File(context.applicationContext.applicationInfo.dataDir, "shared_prefs")
+
+    /**
+     * Android treats malformed preferences XML as an empty map. Inspect the file
+     * directly so a corrupt choice is never mistaken for an unset one.
+     */
+    private fun preferencesFileReadable(context: Context): Boolean {
+        val dir = prefsDir(context)
+        val main = File(dir, PREFS_NAME + ".xml")
+        val backup = File(dir, PREFS_NAME + ".xml.bak")
+        // Android restores the backup if a previous write was interrupted.
+        val file = if (backup.exists()) backup else main
+        if (!file.exists()) return true
+        if (!file.isFile) return false
+        return try {
+            file.inputStream().use { input ->
+                val parser = Xml.newPullParser()
+                parser.setInput(input, null)
+                var roots = 0
+                var depth = 0
+                val stack = ArrayList<String>()
+                while (true) {
+                    val event = parser.nextToken()
+                    when (event) {
+                        XmlPullParser.START_TAG -> {
+                            val name = parser.name
+                            val valid = when (depth) {
+                                0 -> {
+                                    roots++
+                                    roots == 1 && name == "map"
+                                }
+                                1 -> parser.getAttributeValue(null, "name") != null &&
+                                    name in setOf("string", "int", "long", "float", "boolean", "set", "null")
+                                2 -> stack.lastOrNull() == "set" && name == "string"
+                                else -> false
+                            }
+                            if (!valid) return false
+                            stack.add(name)
+                            depth++
+                        }
+                        XmlPullParser.END_TAG -> {
+                            if (depth == 0) return false
+                            stack.removeAt(stack.lastIndex)
+                            depth--
+                        }
+                        XmlPullParser.DOCDECL -> return false
+                        XmlPullParser.TEXT, XmlPullParser.CDSECT -> {
+                            if (depth <= 1 && !parser.text.isNullOrBlank()) return false
+                            if (depth == 2 && stack.lastOrNull() == "set" && !parser.text.isNullOrBlank()) return false
+                        }
+                        XmlPullParser.END_DOCUMENT -> return roots == 1 && depth == 0
+                    }
+                }
+            }
+                @Suppress("UNREACHABLE_CODE") false
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun writeMode(p: SharedPreferences, mode: StoredMode): Boolean =
+        try {
+            p.edit().putString(KEY_MODE, if (mode == StoredMode.LOCAL) MODE_LOCAL else MODE_CLOUD).commit()
+        } catch (e: Exception) {
+            false
+        }
+
     @Synchronized
     fun storedMode(context: Context): StoredMode {
         return try {
+            val id = File(prefsDir(context), PREFS_NAME + ".xml").absolutePath
+            if (id in failedMigrationFiles) {
+                val p = prefs(context)
+                if (writeMode(p, StoredMode.LOCAL)) failedMigrationFiles.remove(id)
+                return StoredMode.LOCAL
+            }
+            val firstRead = checkedFiles.add(id)
+            val initiallyReadable = !firstRead || preferencesFileReadable(context)
             val p = prefs(context)
-            when (val v = p.all[KEY_MODE]) {
+            val v = p.all[KEY_MODE]
+            if (!initiallyReadable || (v == null && !preferencesFileReadable(context))) {
+                // Fail closed and record Local so the next launch does not migrate.
+                if (!writeMode(p, StoredMode.LOCAL)) failedMigrationFiles.add(id)
+                return StoredMode.LOCAL
+            }
+            when (v) {
                 MODE_LOCAL -> StoredMode.LOCAL
                 MODE_CLOUD -> StoredMode.CLOUD
                 null -> {
@@ -77,8 +176,14 @@ object LocalVaultProfile {
                         looksLikeExistingInstall(context) -> StoredMode.CLOUD
                         else -> StoredMode.LOCAL
                     }
-                    p.edit().putString(KEY_MODE, if (mode == StoredMode.LOCAL) MODE_LOCAL else MODE_CLOUD).commit()
-                    mode
+                    if (writeMode(p, mode)) {
+                        mode
+                    } else {
+                        // commit() can still change the in-memory value. Keep this
+                        // process Local and retry persisting Local on later reads.
+                        failedMigrationFiles.add(id)
+                        StoredMode.LOCAL
+                    }
                 }
                 else -> StoredMode.LOCAL
             }
@@ -91,11 +196,21 @@ object LocalVaultProfile {
 
     /** Persists the choice synchronously. Returns false if the write failed. */
     fun setLocalSelected(context: Context, selected: Boolean): Boolean =
+        writeSelected(context, selected)
+
+    @Synchronized
+    private fun writeSelected(context: Context, selected: Boolean): Boolean =
         try {
-            prefs(context).edit()
+            val id = File(prefsDir(context), PREFS_NAME + ".xml").absolutePath
+            val ok = prefs(context).edit()
                 .putString(KEY_MODE, if (selected) MODE_LOCAL else MODE_CLOUD)
                 .putBoolean(KEY_LOCAL_SELECTED, selected)
                 .commit()
+            if (ok) {
+                failedMigrationFiles.remove(id)
+                checkedFiles.add(id)
+            }
+            ok
         } catch (e: Exception) {
             false
         }
