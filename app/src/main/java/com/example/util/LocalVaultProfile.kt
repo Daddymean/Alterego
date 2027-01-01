@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.util.Xml
 import java.io.File
+import java.io.FileOutputStream
 import org.xmlpull.v1.XmlPullParser
 
 /**
@@ -15,7 +16,9 @@ import org.xmlpull.v1.XmlPullParser
  * app's Room database or other preferences) is migrated once to CLOUD, so
  * existing signed-in users keep their current behaviour. A fresh install, or a
  * preferences file that is unreadable or holds an unexpected value, resolves to
- * LOCAL (fail closed). No journal data is moved or copied by this.
+ * LOCAL (fail closed). Explicit Cloud consent also requires a pending Local veto
+ * to be removed after a successful commit; an ambiguous write never grants Cloud.
+ * No journal data is moved or copied by this.
  */
 object LocalVaultProfile {
     internal const val PREFS_NAME = "alterego_local_vault_profile"
@@ -49,7 +52,8 @@ object LocalVaultProfile {
     @Synchronized
     internal fun resetFileChecksForTests() {
         checkedFiles.clear()
-        failedMigrationFiles.clear()
+        failedLocalWriteFiles.clear()
+        selectionWrites.clear()
     }
 
     @Volatile
@@ -73,10 +77,11 @@ object LocalVaultProfile {
         }
     }
 
-    // Paths checked at the first read in this process, and paths whose initial
-    // decision could not be persisted. The latter stay Local until a write succeeds.
+    // Paths checked on first read, paths requiring a retry of a Local write,
+    // and writes in progress (including reentrant SharedPreferences callbacks).
     private val checkedFiles = mutableSetOf<String>()
-    private val failedMigrationFiles = mutableSetOf<String>()
+    private val failedLocalWriteFiles = mutableSetOf<String>()
+    private val selectionWrites = mutableSetOf<String>()
 
     private fun prefsDir(context: Context) =
         File(context.applicationContext.applicationInfo.dataDir, "shared_prefs")
@@ -146,13 +151,69 @@ object LocalVaultProfile {
             false
         }
 
+
+    // A separate app-private file vetoes Cloud before an explicit opt-in is
+    // persisted. commit() can return false after changing memory or after an
+    // interrupted wait while its already queued disk write can still complete.
+    // Keep the marker after failure even if rollback succeeds: a new, confirmed
+    // Cloud choice is the only operation allowed to remove it.
+    private fun cloudConsentVeto(context: Context): File =
+        File(context.applicationContext.filesDir, "alterego_local_vault_cloud_consent_pending")
+
+    private fun beginCloudConsent(veto: File): Boolean =
+        try {
+            FileOutputStream(veto).use { out ->
+                out.write(1)
+                out.fd.sync()
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+
+    private fun finishCloudConsent(veto: File): Boolean =
+        try {
+            veto.isFile && veto.delete()
+        } catch (e: Exception) {
+            false
+        }
+
+    private fun writeChoice(p: SharedPreferences, selected: Boolean): Boolean =
+        try {
+            p.edit().putString(KEY_MODE, if (selected) MODE_LOCAL else MODE_CLOUD)
+                .putBoolean(KEY_LOCAL_SELECTED, selected).commit()
+        } catch (e: Exception) {
+            false
+        }
+
+    /** Retry only Local after an ambiguous write. The durable veto is retained. */
+    private fun restoreLocalChoice(p: SharedPreferences, id: String) {
+        failedLocalWriteFiles.add(id)
+        if (writeChoice(p, true)) {
+            failedLocalWriteFiles.remove(id)
+            checkedFiles.add(id)
+        }
+    }
+
     @Synchronized
     fun storedMode(context: Context): StoredMode {
         return try {
             val id = File(prefsDir(context), PREFS_NAME + ".xml").absolutePath
-            if (id in failedMigrationFiles) {
+            // A read reentered by a preference listener must not expose Cloud
+            // before the write has returned and its veto has been removed.
+            if (id in selectionWrites) return StoredMode.LOCAL
+            if (id in failedLocalWriteFiles || cloudConsentVeto(context).exists()) {
                 val p = prefs(context)
-                if (writeMode(p, StoredMode.LOCAL)) failedMigrationFiles.remove(id)
+                if (id in failedLocalWriteFiles ||
+                    p.all[KEY_MODE] != MODE_LOCAL || p.all[KEY_LOCAL_SELECTED] != true
+                ) {
+                    selectionWrites.add(id)
+                    try {
+                        restoreLocalChoice(p, id)
+                    } finally {
+                        selectionWrites.remove(id)
+                    }
+                }
                 return StoredMode.LOCAL
             }
             val firstRead = checkedFiles.add(id)
@@ -161,7 +222,7 @@ object LocalVaultProfile {
             val v = p.all[KEY_MODE]
             if (!initiallyReadable || (v == null && !preferencesFileReadable(context))) {
                 // Fail closed and record Local so the next launch does not migrate.
-                if (!writeMode(p, StoredMode.LOCAL)) failedMigrationFiles.add(id)
+                if (!writeMode(p, StoredMode.LOCAL)) failedLocalWriteFiles.add(id)
                 return StoredMode.LOCAL
             }
             when (v) {
@@ -181,7 +242,7 @@ object LocalVaultProfile {
                     } else {
                         // commit() can still change the in-memory value. Keep this
                         // process Local and retry persisting Local on later reads.
-                        failedMigrationFiles.add(id)
+                        failedLocalWriteFiles.add(id)
                         StoredMode.LOCAL
                     }
                 }
@@ -199,21 +260,39 @@ object LocalVaultProfile {
         writeSelected(context, selected)
 
     @Synchronized
-    private fun writeSelected(context: Context, selected: Boolean): Boolean =
-        try {
-            val id = File(prefsDir(context), PREFS_NAME + ".xml").absolutePath
-            val ok = prefs(context).edit()
-                .putString(KEY_MODE, if (selected) MODE_LOCAL else MODE_CLOUD)
-                .putBoolean(KEY_LOCAL_SELECTED, selected)
-                .commit()
+    private fun writeSelected(context: Context, selected: Boolean): Boolean {
+        val id = try {
+            File(prefsDir(context), PREFS_NAME + ".xml").absolutePath
+        } catch (e: Exception) {
+            return false
+        }
+        if (!selectionWrites.add(id)) return false
+        return try {
+            val p = prefs(context)
+            val ok = if (selected) {
+                writeChoice(p, true)
+            } else {
+                val veto = cloudConsentVeto(context)
+                // Never attempt to persist Cloud unless the restart-safe veto
+                // already exists. A successful explicit write is necessary but
+                // not sufficient: removal of the veto must also succeed.
+                val enabled = beginCloudConsent(veto) &&
+                    writeChoice(p, false) && finishCloudConsent(veto)
+                if (!enabled) restoreLocalChoice(p, id)
+                enabled
+            }
             if (ok) {
-                failedMigrationFiles.remove(id)
+                failedLocalWriteFiles.remove(id)
                 checkedFiles.add(id)
             }
             ok
         } catch (e: Exception) {
+            if (!selected) failedLocalWriteFiles.add(id)
             false
+        } finally {
+            selectionWrites.remove(id)
         }
+    }
 
     /**
      * True when this build carries Firebase config (google-services resources).
