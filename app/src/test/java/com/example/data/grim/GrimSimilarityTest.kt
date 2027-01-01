@@ -12,6 +12,31 @@ class GrimSimilarityTest {
     private fun isRepeated(candidate: String, prior: List<Set<String>>) =
         GrimQuestionHistory(prior, multipleQuestions = true).isRepeated(candidate)
 
+    @Test fun disjointMasksSkipTheHistoryListAfterIndexing() {
+        var reads = 0
+        val older = setOf("a", "b", "c", "d", "e", "f")
+        val prior = object : AbstractList<Set<String>>() {
+            override val size = 16
+            override fun get(index: Int): Set<String> {
+                reads++
+                return older
+            }
+        }
+        val history = GrimQuestionHistory(prior, multipleQuestions = true)
+        reads = 0
+        assertFalse(history.isRepeated("u v w x y z?"))
+        assertEquals(0, reads)
+        assertTrue(history.isRepeated("a b c d e f?"))
+        assertTrue(reads > 0)
+    }
+
+    @Test fun threeExtraWordsStillMatchSevenWordCandidateAtThreshold() {
+        val older = ('a'..'j').map { it.toString() }.toSet()
+        val history = GrimQuestionHistory(List(16) { older }, multipleQuestions = true)
+        assertTrue(history.isRepeated("a b c d e f g?"))
+        assertFalse(history.isRepeated("a b c d e f?"))
+    }
+
     @Test fun denseHistorySkipsImpossiblePairsWithoutProbingIndividualWords() {
         val tokens = setOf("a", "b", "c", "d", "e")
         var probes = 0

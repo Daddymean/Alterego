@@ -10,6 +10,22 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class GrimQuestionReplyTest {
+    @Test fun longHistoryQuestionsKeepWordsBeyondTheCapacityHint() = runTest {
+        val prefix = (1..16).joinToString(" ") { "item$it" }
+        val full = (1..24).joinToString(" ") { "item$it" }
+        val lead = (1..20).joinToString(" ") { "other$it" }
+        val turn = GrimExchange("Task", "$lead? $lead? $full? When?")
+        val steps = mutableListOf<GrimStep>()
+        val reply = generateGrimReply(List(4) { turn }, "Explain.", performance = GrimPerformance()) {
+            steps += it.step
+            if (it.step == GrimStep.REPAIR) error("Synthetic repair failure")
+            "$prefix? $full? When?"
+        }
+        // The prefix has only 16/24 overlap. Only the two exact repeats should go.
+        assertEquals("$prefix?", reply)
+        assertEquals(listOf(GrimStep.GENERATE, GrimStep.REPAIR), steps)
+    }
+
     @Test fun longStatementSurvivesRepeatedQuestionAndRepair() = runTest {
         val tail = "fresh detail ".repeat(150).trim()
         val history = List(6) { GrimExchange("Synthetic turn", "Which choice? " + "prior ".repeat(700)) }
