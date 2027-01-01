@@ -7,6 +7,8 @@ import com.example.data.database.JournalEntry
 import com.example.data.database.PersonaMemoryEntity
 import com.example.data.database.PersonaState
 import com.example.data.database.UserGrowthStats
+import com.example.util.CloudRuntime
+import com.example.util.LocalVaultProfile
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -28,6 +30,21 @@ class FirestoreCloudRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
 ) {
+    init {
+        CloudRuntime.registerFirestore(db)
+    }
+
+    /**
+     * Central Local-mode guard: every Firestore read, listener and write in this
+     * repository calls this before touching Firestore. Throws when Local Vault
+     * Profile is active (or the build has no Firebase config).
+     */
+    private fun requireCloudMode() {
+        if (LocalVaultProfile.isCloudBlockedForProcess()) {
+            throw LocalModeCloudAccessException()
+        }
+    }
+
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
@@ -45,6 +62,7 @@ class FirestoreCloudRepository(
     private fun userDocRef(userId: String) = db.collection("users").document(userId)
 
     fun observeUserProfile(userId: String): Flow<UserCloudProfile?> = flow {
+        requireCloudMode()
         val uid = requireUserId()
         check(uid == userId) { "Signed-in user mismatch; refusing cross-user profile read." }
         val path = "users/$uid"
@@ -76,6 +94,7 @@ class FirestoreCloudRepository(
     }
 
     fun observeJournalEntries(userId: String): Flow<List<CloudJournalEntry>> = flow {
+        requireCloudMode()
         val uid = requireUserId()
         check(uid == userId) { "Signed-in user mismatch; refusing cross-user journal read." }
         val path = "users/$uid/journalEntries"
@@ -105,6 +124,7 @@ class FirestoreCloudRepository(
     }
 
     fun observeMoodLogs(userId: String): Flow<List<CloudMoodLog>> = flow {
+        requireCloudMode()
         val uid = requireUserId()
         check(uid == userId) { "Signed-in user mismatch; refusing cross-user mood log read." }
         val path = "users/$uid/moodLogs"
@@ -134,6 +154,7 @@ class FirestoreCloudRepository(
     }
 
     fun observeMemories(userId: String): Flow<List<CloudPersonaMemory>> = flow {
+        requireCloudMode()
         val uid = requireUserId()
         check(uid == userId) { "Signed-in user mismatch; refusing cross-user memory read." }
         val path = "users/$uid/memories"
@@ -168,6 +189,7 @@ class FirestoreCloudRepository(
     ): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
         return try {
+            requireCloudMode()
             val uid = requireUserId()
             val docRef = userDocRef(uid)
             docPath = docRef.path
@@ -220,11 +242,13 @@ class FirestoreCloudRepository(
     suspend fun syncJournalEntriesToCloud(entries: List<JournalEntry>): Result<Int> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/journalEntries"
         return try {
+            requireCloudMode()
             val uid = requireUserId()
             val colRef = userDocRef(uid).collection("journalEntries")
             var syncedCount = 0
 
             for (entry in entries) {
+                requireCloudMode()
                 val safeContent = entry.content.trim().take(10_000)
                 if (safeContent.isEmpty()) continue
 
@@ -292,11 +316,13 @@ class FirestoreCloudRepository(
     suspend fun syncMoodLogsToCloud(logs: List<DailyMoodLogEntity>): Result<Int> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/moodLogs"
         return try {
+            requireCloudMode()
             val uid = requireUserId()
             val colRef = userDocRef(uid).collection("moodLogs")
             var syncedCount = 0
 
             for (log in logs) {
+                requireCloudMode()
                 val docId = "mood_${log.id.coerceAtLeast(0)}"
                 val docRef = colRef.document(docId)
                 docPath = docRef.path
@@ -356,6 +382,7 @@ class FirestoreCloudRepository(
     suspend fun syncMemoriesToCloud(memories: List<PersonaMemoryEntity>): Result<Int> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/memories"
         return try {
+            requireCloudMode()
             val uid = requireUserId()
             val colRef = userDocRef(uid).collection("memories")
             var syncedCount = 0
@@ -368,6 +395,7 @@ class FirestoreCloudRepository(
             )
 
             for (memory in memories) {
+                requireCloudMode()
                 val safeTitle = memory.title.trim().take(200)
                 val safeSummary = memory.summary.trim().take(2000)
                 if (safeTitle.isEmpty() || safeSummary.isEmpty()) continue
@@ -429,6 +457,7 @@ class FirestoreCloudRepository(
     suspend fun fetchAllCloudSnapshot(userId: String): Result<CloudBackupSnapshot> {
         var currentPath = "users/$userId"
         return try {
+            requireCloudMode()
             val uid = requireUserId()
             check(uid == userId) { "Signed-in user mismatch; refusing cross-user restore." }
             val userRef = userDocRef(uid)
@@ -491,3 +520,6 @@ class FirestoreCloudRepository(
         }
     }
 }
+
+/** Thrown when Firestore access is attempted while Local Vault Profile is active. */
+class LocalModeCloudAccessException : IllegalStateException("Cloud access is disabled in Local Vault Profile.")

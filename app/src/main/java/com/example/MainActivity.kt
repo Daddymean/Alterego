@@ -73,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider
+import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -109,6 +110,7 @@ import com.example.ui.screens.SettingsVaultScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.util.configureAppCheck
 import com.google.firebase.Firebase
+import com.example.util.CloudRuntime
 import com.example.util.LocalVaultProfile
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
@@ -119,6 +121,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LocalVaultProfile.install(this)
         configureAppCheck(this, intent)
         OverlayPreferences.ensureLoaded(applicationContext)
         enableEdgeToEdge()
@@ -133,26 +136,35 @@ class MainActivity : ComponentActivity() {
                 } else {
                     val firebaseConfigured = remember { LocalVaultProfile.isFirebaseConfigured(this@MainActivity) }
                     var localSelected by remember { mutableStateOf(LocalVaultProfile.isLocalSelected(this@MainActivity)) }
+                    val modeScope = rememberCoroutineScope()
                     when (LocalVaultProfile.resolveLaunchMode(firebaseConfigured, localSelected)) {
                         LocalVaultProfile.LaunchMode.LOCAL_VAULT -> LocalVaultProfileApp(
                             firebaseConfigured = firebaseConfigured,
                             onOpenOfflineJournal = { offline = true },
                             onOpenOfflineGrim = { grim = true },
+                            retainedCloudAccount = remember { CloudRuntime.retainedAccountEmail(this@MainActivity) },
+                            onSignOutAndClearCloudCache = {
+                                modeScope.launch { CloudRuntime.signOutAndClearCloudCache(this@MainActivity) }
+                            },
                             onLeaveLocalProfile = {
-                                LocalVaultProfile.setLocalSelected(this@MainActivity, false)
-                                // App Check was skipped at startup while Local was selected.
-                                configureAppCheck(this@MainActivity, intent)
-                                localSelected = false
+                                // Only called after the Settings confirmation naming the account.
+                                if (LocalVaultProfile.setLocalSelected(this@MainActivity, false)) {
+                                    // Firebase and App Check were skipped at startup while Local was selected.
+                                    configureAppCheck(this@MainActivity, intent)
+                                    localSelected = false
+                                }
                             }
                         )
                         LocalVaultProfile.LaunchMode.FIREBASE_AUTH -> MirrorPersonaAuthGate(
                             onOpenOfflineJournal = { offline = true },
                             onOpenOfflineGrim = { grim = true },
                             onUseLocalProfile = {
-                                LocalVaultProfile.setLocalSelected(this@MainActivity, true)
-                                // Stop any backup/restore/profile upload still running.
-                                LocalVaultProfile.stopCloudSyncOperations()
-                                localSelected = true
+                                if (LocalVaultProfile.setLocalSelected(this@MainActivity, true)) {
+                                    localSelected = true
+                                    // Cancel cloud jobs and AI calls, take Firestore offline,
+                                    // drop pending writes, turn off App Check auto-refresh.
+                                    modeScope.launch { CloudRuntime.enterLocalMode(this@MainActivity) }
+                                }
                             }
                         )
                     }
@@ -247,7 +259,9 @@ fun LocalVaultProfileApp(
     firebaseConfigured: Boolean,
     onLeaveLocalProfile: () -> Unit,
     onOpenOfflineJournal: (() -> Unit)? = null,
-    onOpenOfflineGrim: (() -> Unit)? = null
+    onOpenOfflineGrim: (() -> Unit)? = null,
+    onSignOutAndClearCloudCache: (() -> Unit)? = null,
+    retainedCloudAccount: String? = null
 ) {
     val personaVm: PersonaViewModel = viewModel(
         key = "persona_local_vault",
@@ -268,7 +282,9 @@ fun LocalVaultProfileApp(
         firebaseConfigured = firebaseConfigured,
         onLeaveLocalProfile = onLeaveLocalProfile,
         onOpenOfflineJournal = onOpenOfflineJournal,
-        onOpenOfflineGrim = onOpenOfflineGrim
+        onOpenOfflineGrim = onOpenOfflineGrim,
+        onSignOutAndClearCloudCache = onSignOutAndClearCloudCache,
+        retainedCloudAccount = retainedCloudAccount
     )
 }
 
@@ -301,7 +317,9 @@ fun MirrorPersonaApp(
     onUseLocalProfile: (() -> Unit)? = null,
     onLeaveLocalProfile: (() -> Unit)? = null,
     onOpenOfflineJournal: (() -> Unit)? = null,
-    onOpenOfflineGrim: (() -> Unit)? = null
+    onOpenOfflineGrim: (() -> Unit)? = null,
+    onSignOutAndClearCloudCache: (() -> Unit)? = null,
+    retainedCloudAccount: String? = null
 ) {
     val navController = rememberNavController()
     val items = listOf(
@@ -660,6 +678,8 @@ fun MirrorPersonaApp(
                                 onLeaveLocalProfile = onLeaveLocalProfile,
                                 onOpenOfflineJournal = onOpenOfflineJournal,
                                 onOpenOfflineGrim = onOpenOfflineGrim,
+                                onSignOutAndClearCloudCache = onSignOutAndClearCloudCache,
+                                retainedCloudAccount = retainedCloudAccount,
                                 isOverlayRunning = overlayController.isOverlayRunning,
                                 onToggleOverlay = overlayController.onToggleOverlay
                             )

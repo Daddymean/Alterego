@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Fake Firebase config for Local Vault tests only (not a real project). -->
+    <string name="google_app_id" translatable="false">1:1234567890:android:0123456789abcdef</string>
+    <string name="google_api_key" translatable="false">fake-test-key</string>
+    <string name="project_id" translatable="false">fake-test-project</string>
+    <string name="gcm_defaultSenderId" translatable="false">1234567890</string>
+</resources>

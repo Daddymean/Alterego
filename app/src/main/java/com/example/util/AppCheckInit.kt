@@ -28,9 +28,12 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         return
     }
     try {
+        // FirebaseInitProvider is removed from the manifest, so initialize manually.
+        // Only reached in Cloud mode of a configured build.
         if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
         }
+        CloudRuntime.onLeaveLocalMode(context)
 
         if (BuildConfig.DEBUG) {
             val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)

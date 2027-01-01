@@ -47,11 +47,13 @@ class LocalVaultProfileTest {
 
     @Test
     fun localChoiceDefaultsOffAndPersistsOnlyWhenChosen() {
-        assertFalse(LocalVaultProfile.isLocalSelected(context))
+        // Unconfigured build: always Local regardless of the stored choice.
+        assertTrue(LocalVaultProfile.isLocalSelected(context))
         LocalVaultProfile.setLocalSelected(context, true)
         assertTrue(LocalVaultProfile.isLocalSelected(context))
         LocalVaultProfile.setLocalSelected(context, false)
-        assertFalse(LocalVaultProfile.isLocalSelected(context))
+        // Unconfigured build resolves to Local whatever is stored.
+        assertEquals(LocalVaultProfile.LaunchMode.LOCAL_VAULT, LocalVaultProfile.launchMode(context))
     }
 
     @Test

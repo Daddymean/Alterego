@@ -59,6 +59,14 @@
             </intent-filter>
         </activity>
 
+        <!-- Local Vault Profile: FirebaseInitProvider initializes the default FirebaseApp
+             at process start, before any mode check. It is removed so Firebase is only
+             initialized manually, and only in Cloud mode (see AppCheckInit / FirebaseBootstrap). -->
+        <provider
+            android:name="com.google.firebase.provider.FirebaseInitProvider"
+            android:authorities="${applicationId}.firebaseinitprovider"
+            tools:node="remove" />
+
         <service
             android:name=".overlay.PersonaOverlayService"
             android:exported="false"

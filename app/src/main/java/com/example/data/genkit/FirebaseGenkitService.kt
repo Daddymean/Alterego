@@ -1,5 +1,6 @@
 package com.example.data.genkit
 
+import com.example.util.CloudRuntime
 import com.example.util.LocalVaultProfile
 import android.content.Context
 import com.example.BuildConfig
@@ -185,7 +186,7 @@ class FirebaseGenkitService(private val context: Context) {
         val request = Request.Builder().url(url).post(requestBody).build()
 
         return try {
-            client.newCall(request).execute().use { response ->
+            client.newCall(request).also { CloudRuntime.trackAiCall(it) }.execute().use { response ->
                 val bodyStr = response.body?.string() ?: ""
                 if (!response.isSuccessful) {
                     return "{}"

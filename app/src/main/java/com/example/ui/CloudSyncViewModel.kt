@@ -44,8 +44,17 @@ class CloudSyncViewModel(
 
     private val cloudJobs = mutableListOf<Job>()
 
+    // Strong reference held by this ViewModel so the stopper cannot be garbage
+    // collected while the ViewModel is alive. Unregistered in onCleared().
+    private val stopForLocalMode: () -> Unit = { stopCloudOperations() }
+
     init {
-        LocalVaultProfile.registerCloudSyncStopper { stopCloudOperations() }
+        LocalVaultProfile.registerCloudSyncStopper(stopForLocalMode)
+    }
+
+    override fun onCleared() {
+        LocalVaultProfile.unregisterCloudSyncStopper(stopForLocalMode)
+        super.onCleared()
     }
 
     /** Cancels in-flight cloud work (profile upsert, backup, restore) when switching to Local. */

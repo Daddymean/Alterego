@@ -1,5 +1,6 @@
 package com.example.data.api
 
+import com.example.util.CloudRuntime
 import com.example.util.LocalVaultProfile
 import android.content.Context
 import android.graphics.Bitmap
@@ -62,7 +63,7 @@ class GeminiPersonaService(private val context: Context) {
             .build()
 
         try {
-            client.newCall(request).execute().use { response ->
+            client.newCall(request).also { CloudRuntime.trackAiCall(it) }.execute().use { response ->
                 val responseBodyStr = response.body?.string() ?: ""
                 if (!response.isSuccessful) {
                     return@withContext "Error ${response.code}: $responseBodyStr"
