@@ -19,7 +19,7 @@ class GrimFollowUpBenchmarkTest {
             for (n in listOf(60, 20, 3, 1)) {
                 val kinds = listOf("five", "six", "single", "repeat", "punctuation", "unicode",
                     "unicodeFirst", "unicodeMiddle", "supplementary", "numbers", "unicodeRepeat",
-                    "duplicates", "eight", "nine", "sixteen")
+                    "duplicates", "eight", "nine", "sixteen", "ten", "eleven", "collision", "threshold")
                 for (kind in kinds) {
                     fun questions(turn: Int, count: Int = n) = (1..count).joinToString(" ") {
                         when (kind) {
@@ -34,12 +34,18 @@ class GrimFollowUpBenchmarkTest {
                             "duplicates" -> "Can CAN lot$turn item$it sell sell in area$turn?"
                             "eight" -> "Can lot$turn item$it sell in area$turn by Friday?"
                             "nine" -> "Can lot$turn item$it sell in area$turn by next Friday?"
+                            "ten" -> "Can lot$turn item$it sell in area$turn by next Friday morning?"
+                            "eleven" -> "Can lot$turn item$it sell in area$turn by next Friday at noon?"
+                            // Three mask differences. Nine vs nine cannot match, but
+                            // eight vs nine can reach exactly seven shared out of ten.
+                            "collision" -> if (turn == 7) "a b c d e f g h i?" else "a b c d e f g j á?"
+                            "threshold" -> if (turn == 7) "a b c d e f g i j?" else "a b c d e f g h?"
                             "sixteen" -> "Lot$turn item$it " + ('a'..'n').joinToString(" ") { c -> "$c$turn" } + "?"
                             else -> "Can lot$turn item$it sell locally?"
                         }
                     }
                     val history = List(6) { GrimExchange("Task $it", "Answer $it. " + questions(it)) }
-                    val repeated = kind == "repeat" || kind == "unicodeRepeat"
+                    val repeated = kind == "repeat" || kind == "unicodeRepeat" || kind == "threshold"
                     val reply = "Check the label. " + when (kind) {
                         "single" -> questions(7, 1)
                         "repeat", "unicodeRepeat" -> questions(0)

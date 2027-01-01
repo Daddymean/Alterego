@@ -591,3 +591,37 @@ The goal is less allocation in words() while preparing the six-turn
 question history. The JVM allocation counter includes temporary objects
 and does not measure peak heap, retained data, Android process memory
 or battery use. No model inference or device history is required.
+
+## Dense question similarity on January 1, 2027
+
+Compare against `0e07f1d4422b4ac2e72fbe03c917d362bdb1392d` with the same
+GrimFollowUpBenchmarkTest.kt from this revision on both checkouts.
+
+```sh
+GRIM_BENCHMARK=1 bash gradlew --no-daemon :app:testDebugUnitTest --rerun-tasks \
+  --tests 'com.example.data.grim.GrimFollowUpBenchmarkTest.benchmarkDenseSimilarity' --info
+```
+
+The nine-word fixture slowed down in the December 31 comparison.
+For six prior turns of 60 questions each and 60 new questions,
+GrimQuestionHistory.isRepeated considers 21,600 pairs. With the
+original filter 1,331 pairs needed exact comparisons. The tighter
+bound leaves 258. The ten- and eleven-word fixtures vary the shared
+prefix and suffix. Two additional synthetic controls distinguish
+three differing mask bits with different total word counts.
+
+- collision uses two nine-word sets. Even with a hidden difference,
+  at most seven words can be shared, which rules out a match.
+- threshold compares eight and nine words with seven in common.
+  The exact score is 7/10 and must still trigger repair.
+
+Each turn checks the final answer and generation count. The regression
+test counts membership checks separately from timing. For paired host
+measurements, append the four new 60-question cases to the December 31
+suite (40 total). Keep direct and single critical. Compare elapsed µs
+using five fresh JVMs per revision in AB BA AB BA AB order, with each
+case reporting the median of 51 measured turns after warmup. Report
+thread CPU, allocations and smaller histories separately. The cases
+share inputs. In particular the collision control repeats a deliberately
+adverse pair, so inspect regular questions separately. These scripted
+turns cannot estimate model latency, Android memory or battery cost.

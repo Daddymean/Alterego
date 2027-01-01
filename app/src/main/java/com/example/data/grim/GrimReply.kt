@@ -96,12 +96,14 @@ internal class GrimQuestionHistory(
         for (i in prior.indices) {
             val older = prior[i]
             if (masks != null) {
-                // Each differing bit proves at least one unshared word. For sum S
-                // of set sizes and D unshared words, Jaccard = (S-D)/(S+D).
-                // At 0.70 we need 17D <= 3S. Collisions can only hide misses,
-                // so every surviving pair still uses the exact comparison.
+                // Each differing bit proves at least one unshared word.
+                // Shared words contribute twice to the total, so round down.
+                // Collisions can only overestimate the possible overlap.
                 val misses = (bits xor masks[i]).countOneBits()
-                if (17 * misses > 3 * (current.size + older.size)) continue
+                val total = current.size + older.size
+                val maxShared = (total - misses) / 2
+                // Jaccard >= 0.70 requires 17 * shared >= 7 * total.
+                if (17 * maxShared < 7 * total) continue
             }
             if (matches(current, older)) return true
         }

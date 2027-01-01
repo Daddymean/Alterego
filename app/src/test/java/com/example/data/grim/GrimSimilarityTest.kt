@@ -30,6 +30,33 @@ class GrimSimilarityTest {
         assertTrue(probes > 0)
     }
 
+    @Test fun threeDifferingBitsCannotLeaveEightSharedWordsInTwoNineWordSets() {
+        // á maps to the bit already occupied by a. Only h, i and j differ in the masks.
+        val tokens = setOf("a", "b", "c", "d", "e", "f", "g", "j", "á")
+        var probes = 0
+        val counted = object : AbstractSet<String>() {
+            override val size get() = tokens.size
+            override fun iterator() = tokens.iterator()
+            override fun contains(element: String): Boolean {
+                probes++
+                return element in tokens
+            }
+        }
+        val history = GrimQuestionHistory(List(16) { counted }, multipleQuestions = true)
+        assertFalse(history.isRepeated("a b c d e f g h i?"))
+        assertEquals(0, probes)
+        // One substitution can still qualify, even with a collision.
+        assertTrue(history.isRepeated("a b c d e f g h j?"))
+        assertTrue(probes > 0)
+    }
+
+    @Test fun oddCombinedSizeKeepsInclusiveSevenOutOfTenWithThreeDifferingBits() {
+        val older = setOf("a", "b", "c", "d", "e", "f", "g", "h")
+        val history = GrimQuestionHistory(List(16) { older }, multipleQuestions = true)
+        assertTrue(history.isRepeated("a b c d e f g i j?"))
+        assertFalse(history.isRepeated("a b c d e f i j k?"))
+    }
+
     @Test fun collidingMasksStillRequireExactChecks() {
         // The low six bits are identical for 'a' and 'á'.
         val history = GrimQuestionHistory(List(20) { setOf("a", "b", "c", "d", "e") }, true)
