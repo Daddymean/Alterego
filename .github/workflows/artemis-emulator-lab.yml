@@ -1,5 +1,15 @@
 name: ARTEMIS deterministic lab
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/artemis-emulator-lab.yml'
+      - 'tools/artemis_emulator.py'
+      - 'tools/artemis_emulator_run.sh'
+      - 'tests/test_artemis_emulator.py'
+      - 'tools/artemis_observer.py'
+      - 'tests/test_artemis_observer.py'
+      - 'app/**'
   pull_request:
     branches: [main]
     paths:
@@ -16,6 +26,11 @@ on:
         required: true
         type: boolean
         default: false
+      run_observer:
+        description: 'Also run the pinned ARTEMIS capture observer (currently fails closed at import)'
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -24,11 +39,14 @@ concurrency:
   cancel-in-progress: false
 jobs:
   grim-lab:
+    # Runs the model-free deterministic baseline plus negative control on main pushes,
+    # same-repository pull requests and confirmed manual runs. The ARTEMIS capture
+    # observer is opt-in only (see below) because its upstream import currently fails
+    # closed on socket.bind inside the isolated namespace.
     if: >-
+      github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && inputs.free_capacity_verified == true) ||
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Daddymean/Alterego' &&
-      (github.event.pull_request.head.ref == 'qa/artemis-deterministic-emulator-20261229' ||
-       github.event.pull_request.head.ref == 'qa/artemis-negative-control-20261230'))
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Daddymean/Alterego')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -46,7 +64,7 @@ jobs:
           gh api repos/Daddymean/Alterego/actions/artifacts/17893288649/zip > "$RUNNER_TEMP/artemis-qa/lab.zip"
           echo '670827d6cbf68379ca268c0069f1c861a0945af510968fde3376634ee51f9fa0  '"$RUNNER_TEMP/artemis-qa/lab.zip" | sha256sum -c -
       - name: Prepare pinned upstream capture dependencies (no device or credentials)
-        if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.ref == 'qa/artemis-deterministic-emulator-20261229'
+        if: github.event_name == 'workflow_dispatch' && inputs.run_observer == true
         timeout-minutes: 8
         run: |
           set -euo pipefail
@@ -85,7 +103,7 @@ jobs:
           done
       - name: Run deterministic lab within isolated namespace
         env:
-          QA_OBSERVER_ENABLED: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.ref == 'qa/artemis-deterministic-emulator-20261229' }}
+          QA_OBSERVER_ENABLED: ${{ github.event_name == 'workflow_dispatch' && inputs.run_observer == true }}
         run: |
           set -euo pipefail
           sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
