@@ -140,6 +140,8 @@ class MainActivity : ComponentActivity() {
                             onOpenOfflineGrim = { grim = true },
                             onLeaveLocalProfile = {
                                 LocalVaultProfile.setLocalSelected(this@MainActivity, false)
+                                // App Check was skipped at startup while Local was selected.
+                                configureAppCheck(this@MainActivity, intent)
                                 localSelected = false
                             }
                         )
@@ -148,6 +150,8 @@ class MainActivity : ComponentActivity() {
                             onOpenOfflineGrim = { grim = true },
                             onUseLocalProfile = {
                                 LocalVaultProfile.setLocalSelected(this@MainActivity, true)
+                                // Stop any backup/restore/profile upload still running.
+                                LocalVaultProfile.stopCloudSyncOperations()
                                 localSelected = true
                             }
                         )

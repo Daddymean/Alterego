@@ -24,7 +24,9 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import com.example.util.LocalVaultProfile
 import kotlinx.coroutines.withContext
 
 data class CloudSyncActionUiState(
@@ -39,6 +41,21 @@ class CloudSyncViewModel(
     private val currentUserId: String,
     private val userDisplayName: String
 ) : ViewModel() {
+
+    private val cloudJobs = mutableListOf<Job>()
+
+    init {
+        LocalVaultProfile.registerCloudSyncStopper { stopCloudOperations() }
+    }
+
+    /** Cancels in-flight cloud work (profile upsert, backup, restore) when switching to Local. */
+    fun stopCloudOperations() {
+        val jobs = synchronized(cloudJobs) { cloudJobs.toList().also { cloudJobs.clear() } }
+        jobs.forEach { it.cancel() }
+        _syncActionState.update {
+            if (it.isSyncing) it.copy(isSyncing = false, statusMessage = "Cloud sync stopped: Local Vault Profile", errorMessage = null) else it
+        }
+    }
 
     val cloudProfileState: StateFlow<CloudUiState<UserCloudProfile?>> =
         cloudRepository.observeUserProfile(currentUserId)
@@ -120,7 +137,8 @@ class CloudSyncViewModel(
     }
 
     private fun ensureCloudProfileInitialized() {
-        viewModelScope.launch {
+        synchronized(cloudJobs) { cloudJobs.removeAll { it.isCompleted } }
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val persona = withContext(Dispatchers.IO) { localDao.getPersonaStateSync() }
             val stats = withContext(Dispatchers.IO) { localDao.getUserGrowthStatsSync() }
             cloudRepository.upsertUserProfile(
@@ -129,6 +147,8 @@ class CloudSyncViewModel(
                 stats = stats
             )
         }
+        synchronized(cloudJobs) { cloudJobs.add(job) }
+        job.start()
     }
 
     fun backupLocalDataToCloud() {
@@ -136,7 +156,8 @@ class CloudSyncViewModel(
         _syncActionState.update {
             it.copy(isSyncing = true, statusMessage = "Backing up to Firebase Firestore...", errorMessage = null)
         }
-        viewModelScope.launch {
+        synchronized(cloudJobs) { cloudJobs.removeAll { it.isCompleted } }
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 val (persona, stats, entries, moodLogs, memories) = withContext(Dispatchers.IO) {
                     LocalSnapshotData(
@@ -195,6 +216,8 @@ class CloudSyncViewModel(
                 }
             }
         }
+        synchronized(cloudJobs) { cloudJobs.add(job) }
+        job.start()
     }
 
     fun restoreFromCloudToLocal() {
@@ -202,7 +225,8 @@ class CloudSyncViewModel(
         _syncActionState.update {
             it.copy(isSyncing = true, statusMessage = "Restoring data from Firebase Firestore...", errorMessage = null)
         }
-        viewModelScope.launch {
+        synchronized(cloudJobs) { cloudJobs.removeAll { it.isCompleted } }
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val snapshotResult = cloudRepository.fetchAllCloudSnapshot(currentUserId)
             snapshotResult.onSuccess { snapshot ->
                 val restoredSummary = withContext(Dispatchers.IO) {
@@ -290,6 +314,8 @@ class CloudSyncViewModel(
                 }
             }
         }
+        synchronized(cloudJobs) { cloudJobs.add(job) }
+        job.start()
     }
 
     fun clearFeedback() {

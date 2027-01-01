@@ -66,4 +66,18 @@ class LocalVaultProfileTest {
         configureAppCheck(context, null)
         assertTrue(FirebaseApp.getApps(context).isEmpty())
     }
+
+    @Test
+    fun cloudBlockedWithoutFirebaseConfigIncludingProcessLookup() {
+        assertTrue(LocalVaultProfile.isCloudBlocked(context))
+        assertTrue(LocalVaultProfile.isCloudBlockedForProcess())
+    }
+
+    @Test
+    fun enteringLocalStopsRegisteredCloudSyncWork() {
+        var stopped = 0
+        LocalVaultProfile.registerCloudSyncStopper { stopped++ }
+        LocalVaultProfile.stopCloudSyncOperations()
+        assertEquals(1, stopped)
+    }
 }

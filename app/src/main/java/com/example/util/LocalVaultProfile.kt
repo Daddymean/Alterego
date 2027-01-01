@@ -2,6 +2,7 @@ package com.example.util
 
 import android.content.Context
 import com.google.firebase.FirebaseApp
+import java.lang.ref.WeakReference
 
 /**
  * Local Vault Profile: the full AlterEgo app running on device-local storage,
@@ -54,4 +55,45 @@ object LocalVaultProfile {
 
     fun launchMode(context: Context): LaunchMode =
         resolveLaunchMode(isFirebaseConfigured(context), isLocalSelected(context))
+
+    /**
+     * True when cloud features (Firebase sync and cloud AI requests) must not run:
+     * no Firebase config, or the user chose Local. Reads only local state.
+     */
+    fun isCloudBlocked(context: Context): Boolean =
+        launchMode(context.applicationContext) == LaunchMode.LOCAL_VAULT
+
+    /**
+     * Same check for components without a Context (PersonaMemoryEngine). Resolves the
+     * process Application; if that is unavailable it fails closed (blocked).
+     */
+    fun isCloudBlockedForProcess(): Boolean {
+        val app = currentApplication() ?: return true
+        return isCloudBlocked(app)
+    }
+
+    private fun currentApplication(): Context? = try {
+        Class.forName("android.app.ActivityThread")
+            .getMethod("currentApplication")
+            .invoke(null) as? Context
+    } catch (e: Throwable) {
+        null
+    }
+
+    // Cloud sync ViewModels that may have in-flight backup/restore work.
+    private val cloudSyncStoppers = mutableListOf<WeakReference<() -> Unit>>()
+
+    fun registerCloudSyncStopper(stopper: () -> Unit) = synchronized(cloudSyncStoppers) {
+        cloudSyncStoppers.removeAll { it.get() == null }
+        cloudSyncStoppers.add(WeakReference(stopper))
+    }
+
+    /** Cancels in-flight cloud backup/restore/profile work when entering Local mode. */
+    fun stopCloudSyncOperations() {
+        val snapshot = synchronized(cloudSyncStoppers) {
+            cloudSyncStoppers.removeAll { it.get() == null }
+            cloudSyncStoppers.mapNotNull { it.get() }
+        }
+        snapshot.forEach { runCatching { it() } }
+    }
 }
