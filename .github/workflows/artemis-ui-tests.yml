@@ -103,7 +103,7 @@ jobs:
             },
             {
               "id": "grim-2-ask-question",
-              "goal": "Open the Mirror Persona app (com.aistudio.mirrorpersona.zkvypw). From the starting screen, tap \"Chat with Grim offline\"; if the Grim chat is already open, stay there. Do not sign in. Ask Grim the question: What is a good way to start a journal? Check the on-device model first if the screen offers that and it is needed to enable Send. Try only once and wait about a minute for a response. Pass only if a reply labeled Grim appears. If the model is unavailable or no reply comes, report exactly what the app shows."
+              "goal": "Open the Mirror Persona app (com.aistudio.mirrorpersona.zkvypw). From the starting screen, tap \"Chat with Grim offline\"; if the Grim chat is already open, stay there. Do not sign in. Ask Grim the question: What is a good way to start a journal? Check the on-device model first if the screen offers that and it is needed to enable Send. Try only once and wait about a minute for a response. Pass only if a reply labeled Grim appears. If, after checking, the app shows Gemini Nano is not available yet and Send is disabled, stop immediately, leave that screen open, and report VERDICT: SKIP - Gemini Nano is unavailable, because this emulator may not support the on-device model. If no reply comes for any other reason, report a failure and exactly what the app shows."
             },
             {
               "id": "grim-3-save-memory",
@@ -189,7 +189,7 @@ jobs:
                          "--verification-level", "final",
                          "--enable-outputter",
                          "--output-description",
-                         'Plain text. The first line must be "VERDICT: PASS - reason" or "VERDICT: FAIL - reason". '
+                         'Plain text. The first line must be "VERDICT: PASS - reason" or "VERDICT: FAIL - reason". If the original task explicitly allows a skip and the agent reported one, the first line may instead be "VERDICT: SKIP - reason". '
                          'Copy the verdict of the test faithfully. Then describe what was actually observed on screen.']
                   print("::group::" + name, flush=True)
                   start = time.time()
@@ -211,7 +211,7 @@ jobs:
                   (d / "logcat-crash.txt").write_text(adb("logcat", "-d", "-b", "crash", timeout=60))
                   text = final.read_text(errors="replace") if final.exists() else ""
                   # Match only the final synthesized result, never the prompt in the agent log.
-                  m = re.search(r"VERDICT:\s*(PASS|FAIL)\b[^\r\n\"]*", text)
+                  m = re.search(r"VERDICT:\s*(PASS|FAIL|SKIP)\b[^\r\n\"]*", text)
                   verdict = m.group(1) if m else "MISSING"
                   detail = m.group(0) if m else "No verdict found in the final Artemis output."
                   if t.get("enable_ime"):
@@ -220,6 +220,21 @@ jobs:
                       if not current.startswith(pkg + "/"):
                           verdict = "FAIL"
                           detail = "VERDICT: FAIL - Android default input method is " + current + ". Agent output: " + detail
+                  if name == "grim-2-ask-question" and verdict in ("SKIP", "FAIL"):
+                      unavailable = "Gemini Nano is not available yet"
+                      ui = adb("exec-out", "uiautomator", "dump", "/dev/tty", timeout=30)
+                      (d / "final-ui.xml").write_text(ui)
+                      alive = adb("shell", "pidof", pkg).strip()
+                      confirmed = unavailable in ui
+                      # The accessibility helper can prevent a separate UI dump.
+                      if "<hierarchy" not in ui and verdict == "SKIP":
+                          confirmed = "Gemini Nano" in text
+                      if confirmed and alive and not alive.startswith("adb error:") and rc == 0:
+                          verdict = "SKIP"
+                          detail = "VERDICT: SKIP - Gemini Nano is unavailable on this emulator; test AI replies on a supported device."
+                      elif verdict == "SKIP":
+                          verdict = "FAIL"
+                          detail = "VERDICT: FAIL - Could not confirm that Gemini Nano is unavailable, or the app or Artemis failed. Agent output: " + detail
                   if os.environ.get("KEYBOARD_TEST") == "1":
                       (d / "default-input-method.txt").write_text(
                           adb("shell", "settings", "get", "secure", "default_input_method") + "\n")
@@ -284,7 +299,7 @@ jobs:
                       failed = True
                       md.append("| " + t["id"] + " | NOT RUN | | |")
                       continue
-                  if r["verdict"] != "PASS":
+                  if r["verdict"] not in ("PASS", "SKIP"):
                       failed = True
                   detail = r["detail"].replace("|", "/")
                   md.append("| " + t["id"] + " | " + r["verdict"] + " | " + str(r["seconds"]) + " s | " + detail + " |")
