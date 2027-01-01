@@ -80,4 +80,4 @@ Built with modern Android, Jetpack Compose, Material Design 3, local Room persis
 
 ## License
 
-Private / Apache 2.0. Built with Google AI Studio.
+Licensed under [Apache-2.0](LICENSE), except for third-party and separately marked components described in [NOTICE](NOTICE). Built with Google AI Studio.
