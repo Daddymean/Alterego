@@ -17,6 +17,16 @@ private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_S
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
 fun configureAppCheck(context: Context, intent: Intent?) {
+    // Local Vault Profile, or a build without Firebase config: stay fully offline and
+    // never touch FirebaseApp or App Check (avoids "Default FirebaseApp is not initialized").
+    if (!LocalVaultProfile.shouldConfigureAppCheck(
+            LocalVaultProfile.isFirebaseConfigured(context),
+            LocalVaultProfile.isLocalSelected(context)
+        )
+    ) {
+        Log.d(TAG, "Skipping Firebase App Check: Local Vault Profile or no Firebase config.")
+        return
+    }
     try {
         if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)

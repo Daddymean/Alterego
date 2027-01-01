@@ -109,6 +109,7 @@ import com.example.ui.screens.SettingsVaultScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.util.configureAppCheck
 import com.google.firebase.Firebase
+import com.example.util.LocalVaultProfile
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -129,26 +130,28 @@ class MainActivity : ComponentActivity() {
                     OfflineGrimScreen(onExit = { grim = false })
                 } else if (offline) {
                     OfflineJournalScreen(onExit = { offline = false })
-                } else if (FirebaseApp.getApps(this@MainActivity).none { it.name == FirebaseApp.DEFAULT_APP_NAME }) {
-                    Surface(modifier = Modifier.fillMaxSize()) {
-                        Box(modifier = Modifier.padding(24.dp), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                Text("Use AlterEgo offline", modifier = Modifier.testTag("firebase_configuration_missing"))
-                                Text("Sign-in is unavailable in this build. Your journal and Grim chats stay on this device.")
-                                Button(onClick = { grim = true }, modifier = Modifier.testTag("open_offline_grim")) {
-                                    Text("Chat with Grim")
-                                }
-                                Button(onClick = { offline = true }, modifier = Modifier.testTag("open_offline_journal")) {
-                                    Text("Open offline journal")
-                                }
-                            }
-                        }
-                    }
                 } else {
-                    MirrorPersonaAuthGate(
-                        onOpenOfflineJournal = { offline = true },
-                        onOpenOfflineGrim = { grim = true }
-                    )
+                    val firebaseConfigured = remember { LocalVaultProfile.isFirebaseConfigured(this@MainActivity) }
+                    var localSelected by remember { mutableStateOf(LocalVaultProfile.isLocalSelected(this@MainActivity)) }
+                    when (LocalVaultProfile.resolveLaunchMode(firebaseConfigured, localSelected)) {
+                        LocalVaultProfile.LaunchMode.LOCAL_VAULT -> LocalVaultProfileApp(
+                            firebaseConfigured = firebaseConfigured,
+                            onOpenOfflineJournal = { offline = true },
+                            onOpenOfflineGrim = { grim = true },
+                            onLeaveLocalProfile = {
+                                LocalVaultProfile.setLocalSelected(this@MainActivity, false)
+                                localSelected = false
+                            }
+                        )
+                        LocalVaultProfile.LaunchMode.FIREBASE_AUTH -> MirrorPersonaAuthGate(
+                            onOpenOfflineJournal = { offline = true },
+                            onOpenOfflineGrim = { grim = true },
+                            onUseLocalProfile = {
+                                LocalVaultProfile.setLocalSelected(this@MainActivity, true)
+                                localSelected = true
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -159,7 +162,8 @@ class MainActivity : ComponentActivity() {
 fun MirrorPersonaAuthGate(
     auth: FirebaseAuth = Firebase.auth,
     onOpenOfflineGrim: () -> Unit = {},
-    onOpenOfflineJournal: () -> Unit = {}
+    onOpenOfflineJournal: () -> Unit = {},
+    onUseLocalProfile: (() -> Unit)? = null
 ) {
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
@@ -168,7 +172,8 @@ fun MirrorPersonaAuthGate(
         AuthScreen(
             onAuthSuccess = {},
             onOpenOfflineJournal = onOpenOfflineJournal,
-            onOpenOfflineGrim = onOpenOfflineGrim
+            onOpenOfflineGrim = onOpenOfflineGrim,
+            onUseLocalProfile = onUseLocalProfile
         )
     } else {
         val uid = user.uid
@@ -216,6 +221,7 @@ fun MirrorPersonaAuthGate(
                 cloudSyncViewModel = cloudSyncVm,
                 userDisplayName = displayName,
                 userEmail = userEmail,
+                onUseLocalProfile = onUseLocalProfile,
                 onSignOut = {
                     signOutFromFirebase(
                         credentialManager = credentialManager,
@@ -225,6 +231,41 @@ fun MirrorPersonaAuthGate(
             )
         }
     }
+}
+
+/**
+ * Local Vault Profile: the full app backed only by the device-local Room database
+ * (mirror_persona_db, the same store signed-in sessions use locally). No Firebase
+ * Auth, App Check, Firestore or CloudSyncViewModel is created here.
+ */
+@Composable
+fun LocalVaultProfileApp(
+    firebaseConfigured: Boolean,
+    onLeaveLocalProfile: () -> Unit,
+    onOpenOfflineJournal: (() -> Unit)? = null,
+    onOpenOfflineGrim: (() -> Unit)? = null
+) {
+    val personaVm: PersonaViewModel = viewModel(
+        key = "persona_local_vault",
+        factory = PersonaViewModel.Factory
+    )
+    val analysisVm: JournalAnalysisViewModel = viewModel(
+        key = "analysis_local_vault",
+        factory = JournalAnalysisViewModel.Factory
+    )
+    MirrorPersonaApp(
+        viewModel = personaVm,
+        journalAnalysisViewModel = analysisVm,
+        cloudSyncViewModel = null,
+        userDisplayName = "Local Vault Profile",
+        userEmail = null,
+        onSignOut = null,
+        localVaultProfile = true,
+        firebaseConfigured = firebaseConfigured,
+        onLeaveLocalProfile = onLeaveLocalProfile,
+        onOpenOfflineJournal = onOpenOfflineJournal,
+        onOpenOfflineGrim = onOpenOfflineGrim
+    )
 }
 
 sealed class NavigationItem(
@@ -250,7 +291,13 @@ fun MirrorPersonaApp(
     cloudSyncViewModel: CloudSyncViewModel? = null,
     userDisplayName: String? = null,
     userEmail: String? = null,
-    onSignOut: (() -> Unit)? = null
+    onSignOut: (() -> Unit)? = null,
+    localVaultProfile: Boolean = false,
+    firebaseConfigured: Boolean = true,
+    onUseLocalProfile: (() -> Unit)? = null,
+    onLeaveLocalProfile: (() -> Unit)? = null,
+    onOpenOfflineJournal: (() -> Unit)? = null,
+    onOpenOfflineGrim: (() -> Unit)? = null
 ) {
     val navController = rememberNavController()
     val items = listOf(
@@ -603,6 +650,12 @@ fun MirrorPersonaApp(
                                 userDisplayName = userDisplayName,
                                 userEmail = userEmail,
                                 onSignOut = onSignOut,
+                                localVaultProfile = localVaultProfile,
+                                firebaseConfigured = firebaseConfigured,
+                                onUseLocalProfile = onUseLocalProfile,
+                                onLeaveLocalProfile = onLeaveLocalProfile,
+                                onOpenOfflineJournal = onOpenOfflineJournal,
+                                onOpenOfflineGrim = onOpenOfflineGrim,
                                 isOverlayRunning = overlayController.isOverlayRunning,
                                 onToggleOverlay = overlayController.onToggleOverlay
                             )

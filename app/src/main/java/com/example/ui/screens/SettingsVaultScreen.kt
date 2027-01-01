@@ -92,7 +92,13 @@ fun SettingsVaultScreen(
     userEmail: String? = null,
     onSignOut: (() -> Unit)? = null,
     isOverlayRunning: Boolean = false,
-    onToggleOverlay: () -> Unit = {}
+    onToggleOverlay: () -> Unit = {},
+    localVaultProfile: Boolean = false,
+    firebaseConfigured: Boolean = true,
+    onUseLocalProfile: (() -> Unit)? = null,
+    onLeaveLocalProfile: (() -> Unit)? = null,
+    onOpenOfflineJournal: (() -> Unit)? = null,
+    onOpenOfflineGrim: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val persona by viewModel.personaState.collectAsState()
@@ -155,6 +161,17 @@ fun SettingsVaultScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        item {
+            LocalVaultProfileCard(
+                localVaultProfile = localVaultProfile,
+                firebaseConfigured = firebaseConfigured,
+                onUseLocalProfile = onUseLocalProfile,
+                onLeaveLocalProfile = onLeaveLocalProfile,
+                onOpenOfflineJournal = onOpenOfflineJournal,
+                onOpenOfflineGrim = onOpenOfflineGrim
+            )
+        }
+
         if (cloudSyncViewModel != null) {
             item {
                 FirebaseCloudAccountCard(
@@ -936,3 +953,68 @@ fun SliderWithLabel(
     }
 }
 
+
+/**
+ * Shows the storage/sync mode and lets the user opt in to (or out of) Firebase sync.
+ * Switching modes never moves, copies or deletes journal data.
+ */
+@Composable
+internal fun LocalVaultProfileCard(
+    localVaultProfile: Boolean,
+    firebaseConfigured: Boolean,
+    onUseLocalProfile: (() -> Unit)?,
+    onLeaveLocalProfile: (() -> Unit)?,
+    onOpenOfflineJournal: (() -> Unit)? = null,
+    onOpenOfflineGrim: (() -> Unit)? = null
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth().testTag("local_vault_profile_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Storage & sync", style = MaterialTheme.typography.titleMedium)
+            if (localVaultProfile) {
+                Text(
+                    "Local Vault Profile: everything stays on this device. Cloud sync is off.",
+                    modifier = Modifier.testTag("local_vault_profile_status")
+                )
+                if (onOpenOfflineGrim != null) {
+                    OutlinedButton(
+                        onClick = onOpenOfflineGrim,
+                        modifier = Modifier.testTag("open_offline_grim")
+                    ) {
+                        Text("Chat with Grim offline")
+                    }
+                }
+                if (onOpenOfflineJournal != null) {
+                    OutlinedButton(
+                        onClick = onOpenOfflineJournal,
+                        modifier = Modifier.testTag("open_offline_journal")
+                    ) {
+                        Text("Open separate offline journal")
+                    }
+                }
+                if (!firebaseConfigured) {
+                    Text("This build has no Firebase configuration, so cloud sync is unavailable.")
+                } else if (onLeaveLocalProfile != null) {
+                    OutlinedButton(
+                        onClick = onLeaveLocalProfile,
+                        modifier = Modifier.testTag("enable_cloud_sync")
+                    ) {
+                        Text("Turn on cloud sync (sign in)")
+                    }
+                }
+            } else {
+                Text("Signed in. Cloud sync is available for this account.")
+                if (onUseLocalProfile != null) {
+                    OutlinedButton(
+                        onClick = onUseLocalProfile,
+                        modifier = Modifier.testTag("switch_to_local_vault_profile")
+                    ) {
+                        Text("Switch to Local Vault Profile (sync off)")
+                    }
+                }
+            }
+        }
+    }
+}
