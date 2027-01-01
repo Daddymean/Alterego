@@ -36,6 +36,25 @@ class GrimQuestionScanTest {
         }
     }
 
+    @Test fun ideographicStopBoundsTheQuestionWithoutDiscardingProse() {
+        val text = "資料です。送料は??次の文。 Price? End."
+        assertEquals("資料です。次の文。 End.", removeGrimQuestions(text) { true })
+        assertEquals("資料です。送料は??次の文。 End.", removeGrimQuestions(text) { "Price" in it })
+        assertEquals("続き。？", removeGrimQuestions("続き。？") { true })
+
+        val reference = Regex("""[^。.!?\r\n]+[?]+""")
+        val random = Random(528)
+        val parts = listOf("。", "。 ", "例", "😀", " ", "?", "??", "？", "!", ".", "\n", "A")
+        repeat(1000) {
+            val sample = buildString { repeat(random.nextInt(80)) { append(parts.random(random)) } }
+            val spans = buildList {
+                forEachGrimQuestion(sample) { start, end -> add(start until end) }
+            }
+            assertEquals(reference.findAll(sample).map { it.range }.toList(), spans)
+            assertEquals(reference.replace(sample, "").trim(), removeGrimQuestions(sample) { true })
+        }
+    }
+
     @Test fun statementAfterQuestionHasBoundedScanWork() {
         val text = "Ready? " + "word ".repeat(950)
         val counted = object : CharSequence by text {
