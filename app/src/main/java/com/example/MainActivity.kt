@@ -94,6 +94,7 @@ import com.example.ui.PersonaViewModel
 import com.example.ui.auth.AuthScreen
 import com.example.ui.screens.OfflineGrimScreen
 import com.example.ui.screens.OfflineJournalScreen
+import com.example.ui.screens.OfflineRoadmapLabScreen
 import com.example.ui.auth.authStateFlow
 import com.example.ui.auth.signOutFromFirebase
 import com.example.ui.components.MemoryVaultScreen
@@ -125,7 +126,10 @@ class MainActivity : ComponentActivity() {
             MyApplicationTheme {
                 var offline by rememberSaveable { mutableStateOf(false) }
                 var grim by rememberSaveable { mutableStateOf(false) }
-                if (grim) {
+                var roadmapLab by rememberSaveable { mutableStateOf(false) }
+                if (roadmapLab) {
+                    OfflineRoadmapLabScreen(onExit = { roadmapLab = false })
+                } else if (grim) {
                     OfflineGrimScreen(onExit = { grim = false })
                 } else if (offline) {
                     OfflineJournalScreen(onExit = { offline = false })
@@ -141,13 +145,17 @@ class MainActivity : ComponentActivity() {
                                 Button(onClick = { offline = true }, modifier = Modifier.testTag("open_offline_journal")) {
                                     Text("Open offline journal")
                                 }
+                                Button(onClick = { roadmapLab = true }, modifier = Modifier.testTag("open_offline_roadmap_lab")) {
+                                    Text("Open NPU, Portrait & Guardrails Lab")
+                                }
                             }
                         }
                     }
                 } else {
                     MirrorPersonaAuthGate(
                         onOpenOfflineJournal = { offline = true },
-                        onOpenOfflineGrim = { grim = true }
+                        onOpenOfflineGrim = { grim = true },
+                        onOpenOfflineRoadmapLab = { roadmapLab = true }
                     )
                 }
             }
@@ -159,7 +167,8 @@ class MainActivity : ComponentActivity() {
 fun MirrorPersonaAuthGate(
     auth: FirebaseAuth = Firebase.auth,
     onOpenOfflineGrim: () -> Unit = {},
-    onOpenOfflineJournal: () -> Unit = {}
+    onOpenOfflineJournal: () -> Unit = {},
+    onOpenOfflineRoadmapLab: () -> Unit = {}
 ) {
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
@@ -168,7 +177,8 @@ fun MirrorPersonaAuthGate(
         AuthScreen(
             onAuthSuccess = {},
             onOpenOfflineJournal = onOpenOfflineJournal,
-            onOpenOfflineGrim = onOpenOfflineGrim
+            onOpenOfflineGrim = onOpenOfflineGrim,
+            onOpenOfflineRoadmapLab = onOpenOfflineRoadmapLab
         )
     } else {
         val uid = user.uid

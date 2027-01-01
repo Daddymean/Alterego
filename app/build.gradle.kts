@@ -27,6 +27,12 @@ android {
     noCompress += listOf("tflite", "litertlm", "bbpack", "qtts")
   }
 
+  sourceSets {
+    getByName("main") {
+      jniLibs.directories.add("build/generated/bellbirdJniLibs")
+    }
+  }
+
   signingConfigs {
     create("release") {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
