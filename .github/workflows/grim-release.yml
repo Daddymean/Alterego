@@ -40,9 +40,9 @@ jobs:
         run: |
           set -euo pipefail
           missing=()
-          [[ -n "$KEYSTORE_B64" ]] || missing+=(ALTEREGO_RELEASE_KEYSTORE_B64)
-          [[ -n "$STORE_PASSWORD" ]] || missing+=(ALTEREGO_RELEASE_STORE_PASSWORD)
-          [[ -n "$KEY_PASSWORD" ]] || missing+=(ALTEREGO_RELEASE_KEY_PASSWORD)
+          [[ -n "${KEYSTORE_B64:-}" ]] || missing+=(ALTEREGO_RELEASE_KEYSTORE_B64)
+          [[ -n "${STORE_PASSWORD:-}" ]] || missing+=(ALTEREGO_RELEASE_STORE_PASSWORD)
+          [[ -n "${KEY_PASSWORD:-}" ]] || missing+=(ALTEREGO_RELEASE_KEY_PASSWORD)
           if (( ${#missing[@]} )); then
             echo "::error::Release signing is not configured. Missing repository secret(s): ${missing[*]}. No APK was built or published."
             exit 1
