@@ -2,9 +2,12 @@ package com.example.util
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import android.util.Xml
 import java.io.File
-import java.io.FileOutputStream
+import java.io.FileInputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import org.xmlpull.v1.XmlPullParser
 
 /**
@@ -160,20 +163,49 @@ object LocalVaultProfile {
     private fun cloudConsentVeto(context: Context): File =
         File(context.applicationContext.filesDir, "alterego_local_vault_cloud_consent_pending")
 
-    private fun beginCloudConsent(veto: File): Boolean =
-        try {
-            FileOutputStream(veto).use { out ->
-                out.write(1)
-                out.fd.sync()
-            }
+    /** Only positively established absence allows Cloud mode. */
+    private fun hasCloudConsentVeto(veto: File): Boolean {
+        val dir = veto.parentFile ?: return true
+        if (!dir.isDirectory) return true
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            // Unlike exists(), notExists() is false when absence is unknown.
+            !Files.notExists(veto.toPath(), LinkOption.NOFOLLOW_LINKS)
+        } else {
+            // API 24–25 do not have java.nio.file. Exact directory membership
+            // detects dangling symlinks; an unreadable directory is a veto.
+            dir.list { _, name -> name == veto.name }?.isNotEmpty() ?: true
+        }
+    }
+
+    private fun isRegularCloudVeto(veto: File): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Files.isRegularFile(veto.toPath(), LinkOption.NOFOLLOW_LINKS)
+        } else {
+            // Normalize the parent (Android data-directory aliases are valid),
+            // but never accept a marker symlink pointing at another path.
+            veto.isFile && veto.parentFile?.let { parent ->
+                veto.canonicalFile == File(parent.canonicalFile, veto.name)
+            } == true
+        }
+
+    private fun beginCloudConsent(veto: File): Boolean {
+        return try {
+            // Atomic create-if-absent. Existing marker entries are never
+            // opened for writing, truncated, or interpreted as consent.
+            veto.createNewFile()
+            if (!isRegularCloudVeto(veto)) return false
+            // The marker contains no data. Synchronize its file descriptor
+            // without opening any existing file for modification.
+            FileInputStream(veto).use { input -> input.fd.sync() }
             true
         } catch (e: Exception) {
             false
         }
+    }
 
     private fun finishCloudConsent(veto: File): Boolean =
         try {
-            veto.isFile && veto.delete()
+            isRegularCloudVeto(veto) && veto.delete()
         } catch (e: Exception) {
             false
         }
@@ -202,7 +234,7 @@ object LocalVaultProfile {
             // A read reentered by a preference listener must not expose Cloud
             // before the write has returned and its veto has been removed.
             if (id in selectionWrites) return StoredMode.LOCAL
-            if (id in failedLocalWriteFiles || cloudConsentVeto(context).exists()) {
+            if (id in failedLocalWriteFiles || hasCloudConsentVeto(cloudConsentVeto(context))) {
                 val p = prefs(context)
                 if (id in failedLocalWriteFiles ||
                     p.all[KEY_MODE] != MODE_LOCAL || p.all[KEY_LOCAL_SELECTED] != true
