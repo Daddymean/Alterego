@@ -91,7 +91,8 @@ jobs:
         run: |
           set -euo pipefail
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          apk=app/build/outputs/apk/release/app-release.apk
+          # ABI splits: the phone release is the arm64-v8a split.
+          apk=app/build/outputs/apk/release/app-arm64-v8a-release.apk
           test -f "$apk"
           mkdir -p release-outputs
           "$sdk_root/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk" > release-outputs/apk-signing.txt
