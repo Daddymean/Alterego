@@ -48,7 +48,7 @@ private fun isLowercaseWordCodePoint(cp: Int): Boolean {
         type in CharCategory.DECIMAL_DIGIT_NUMBER.value..CharCategory.OTHER_NUMBER.value
 }
 
-private fun words(text: String): Set<String> = buildSet {
+private fun words(text: String, capacity: Int = 8): Set<String> = buildSet(capacity) {
     val lower = text.lowercase(Locale.ROOT)
     var start = -1
     var i = 0
@@ -93,17 +93,23 @@ internal class GrimQuestionHistory(
         val current = words(candidate)
         if (current.isEmpty()) return false
         val bits = if (masks == null) 0L else mask(current)
+        // At 70% overlap, unshared words are at most 3/7 of the
+        // intersection, which itself cannot exceed the current set.
+        // Reject obvious misses before fetching the older set.
+        val maxMisses = 3 * current.size / 7
         for (i in prior.indices) {
-            val older = prior[i]
             if (masks != null) {
-                // Each differing bit proves at least one unshared word. For sum S
-                // of set sizes and D unshared words, Jaccard = (S-D)/(S+D).
-                // At 0.70 we need 17D <= 3S. Collisions can only hide misses,
-                // so every surviving pair still uses the exact comparison.
+                // Each differing bit proves at least one unshared word.
+                // Shared words contribute twice to the total, so round down.
+                // Collisions can only overestimate the possible overlap.
                 val misses = (bits xor masks[i]).countOneBits()
-                if (17 * misses > 3 * (current.size + older.size)) continue
+                if (misses > maxMisses) continue
+                val total = current.size + prior[i].size
+                val maxShared = (total - misses) / 2
+                // Jaccard >= 0.70 requires 17 * shared >= 7 * total.
+                if (17 * maxShared < 7 * total) continue
             }
-            if (matches(current, older)) return true
+            if (matches(current, prior[i])) return true
         }
         return false
     }
@@ -273,8 +279,16 @@ internal suspend fun generateGrimReply(
     val prior by lazy(LazyThreadSafetyMode.NONE) {
         buildList {
             for (turn in history.takeLast(6)) {
+                // Only reserve extra room after two long questions in this reply.
+                // Alternating short and long questions keep the default capacity.
+                // This is an allocation hint, never a limit on distinct words.
+                var previousSize = 8
+                var capacity = 8
                 forEachGrimQuestion(turn.reply) { start, end ->
-                    add(words(turn.reply.substring(start, end)))
+                    val tokens = words(turn.reply.substring(start, end), capacity)
+                    add(tokens)
+                    capacity = minOf(previousSize, tokens.size).coerceIn(8, 16)
+                    previousSize = tokens.size
                 }
             }
         }

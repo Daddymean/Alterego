@@ -591,3 +591,73 @@ The goal is less allocation in words() while preparing the six-turn
 question history. The JVM allocation counter includes temporary objects
 and does not measure peak heap, retained data, Android process memory
 or battery use. No model inference or device history is required.
+
+## Dense question similarity on January 1, 2027
+
+Compare against `0e07f1d4422b4ac2e72fbe03c917d362bdb1392d` with the same
+GrimFollowUpBenchmarkTest.kt from this revision on both checkouts.
+
+```sh
+GRIM_BENCHMARK=1 bash gradlew --no-daemon :app:testDebugUnitTest --rerun-tasks \
+  --tests 'com.example.data.grim.GrimFollowUpBenchmarkTest.benchmarkDenseSimilarity' --info
+```
+
+The nine-word fixture slowed down in the December 31 comparison.
+For six prior turns of 60 questions each and 60 new questions,
+GrimQuestionHistory.isRepeated considers 21,600 pairs. With the
+original filter 1,331 pairs needed exact comparisons. The tighter
+bound leaves 258. The ten- and eleven-word fixtures vary the shared
+prefix and suffix. Two additional synthetic controls distinguish
+three differing mask bits with different total word counts.
+
+- collision uses two nine-word sets. Even with a hidden difference,
+  at most seven words can be shared, which rules out a match.
+- threshold compares eight and nine words with seven in common.
+  The exact score is 7/10 and must still trigger repair.
+
+Each turn checks the final answer and generation count. The regression
+test counts membership checks separately from timing. For paired host
+measurements, append the four new 60-question cases to the December 31
+suite (40 total). Keep direct and single critical. Compare elapsed µs
+using five fresh JVMs per revision in AB BA AB BA AB order, with each
+case reporting the median of 51 measured turns after warmup. Report
+thread CPU, allocations and smaller histories separately. The cases
+share inputs. In particular the collision control repeats a deliberately
+adverse pair, so inspect regular questions separately. These scripted
+turns cannot estimate model latency, Android memory or battery cost.
+
+### Separating history preparation from the candidate scan
+
+Keep the January 1 suite and controls unchanged. Use the initial draft
+`53b93de6ba81b79b8834969d302817896bbc5da5` as the diagnostic baseline
+to distinguish the two new changes from the whole-word bound. Continue
+to use `0e07f1d4422b4ac2e72fbe03c917d362bdb1392d` for the full gate.
+
+For an isolated host probe, use the same six replies of 60 questions
+and 60 candidates as the nine- and sixteen-word fixtures, with one
+leading space per question and no introductory statement. Also run:
+
+- Disjoint sets. Use the six words a through f in every prior question
+  and u through z in each candidate. All 21,600 pairs should be rejected
+  from the masks without fetching the underlying sets.
+- Alternating lengths. In the sixteen-word fixture, shorten odd-numbered
+  questions to four words (lot, item and the first two suffixed letters).
+  Keep even-numbered questions intact. This exposes over-allocation
+  when a short question directly follows a long one.
+
+Measure these operations separately, consuming each result and checking
+that the history contains 360 sets and every candidate is fresh.
+
+1. Build the word sets from the six replies using the history loop.
+2. Construct GrimQuestionHistory from the prepared sets, with multiple
+   questions enabled.
+3. Run isRepeated on all candidates with an empty history to estimate
+   the cost of tokenizing candidates.
+4. Run the same candidates against the prepared history, reusing the
+   index across samples. This includes candidate tokenization.
+
+Use three fresh processes per revision in AB BA AB order. Record the
+median elapsed time and thread allocation over 251 invocations after
+1,000 warmups for each operation. These diagnostics do not replace
+the 40-case end-to-end comparison. The capacity hint can still reserve
+unused space when two long questions precede a short one.
