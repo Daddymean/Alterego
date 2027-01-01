@@ -41,6 +41,30 @@ class EvidenceTests(unittest.TestCase):
         for bad in [[], [node(q.EXPECTED_MEMORY.replace('blue teapot','red teapot'))], [node(q.EXPECTED_MEMORY,pkg='other.app')], [listing,listing]]:
             with self.assertRaises(q.GateError): q.assert_memory(bad)
 
+    def test_model_free_negative_control_requires_exact_positive_observation(self):
+        q.reject_wrong_memory([node(q.EXPECTED_MEMORY)])
+        for bad in [[], [node(q.WRONG_MEMORY)], [node(q.EXPECTED_MEMORY,pkg='other.app')],
+                    [node(q.EXPECTED_MEMORY),node(q.WRONG_MEMORY)],
+                    [node(q.EXPECTED_MEMORY),node(q.WRONG_MEMORY,enabled='false')],
+                    [node(q.EXPECTED_MEMORY),node(q.EXPECTED_MEMORY)]]:
+            with self.assertRaises(q.GateError): q.reject_wrong_memory(bad)
+
+    def test_negative_control_receipt_is_separate_and_nonrelease(self):
+        class Fixture:
+            def __init__(self, nodes): self.nodes=nodes
+            def device(self,*args): return 'package:'+q.PACKAGE+'\n'
+            def wait(self, predicate, *, stage):
+                self.stage=stage
+                return predicate(self.nodes)
+        result=q.run_negative_control(Fixture([node(q.EXPECTED_MEMORY)]))
+        self.assertEqual(result['negative_control_status'],'pass')
+        self.assertEqual(result['case'],'grim-lab-wrong-expected-memory')
+        self.assertEqual(result['artemis_engine'],'not_run')
+        self.assertFalse(result['release_eligible'])
+        with self.assertRaises(q.GateError): q.run_negative_control(Fixture([node(q.WRONG_MEMORY)]))
+        self.assertEqual(q.negative_control_receipt('fail')['negative_control_status'],'fail')
+        with self.assertRaises(q.GateError): q.negative_control_receipt('not_run')
+
     def test_unique_lab_node_and_safe_bounds(self):
         self.assertEqual(q.tap_point([node('Run locally')], text='Run locally'), (60,70))
         for bad in [[], [node('Run locally',pkg='other.app')], [node('Run locally',enabled='false')], [node('Run locally',bounds='[10,20][0,120]')], [node('Run locally'),node('Run locally')]]:

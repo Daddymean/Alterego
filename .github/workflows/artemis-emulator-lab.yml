@@ -27,7 +27,8 @@ jobs:
     if: >-
       (github.event_name == 'workflow_dispatch' && inputs.free_capacity_verified == true) ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Daddymean/Alterego' &&
-      github.event.pull_request.head.ref == 'qa/artemis-deterministic-emulator-20261229')
+      (github.event.pull_request.head.ref == 'qa/artemis-deterministic-emulator-20261229' ||
+       github.event.pull_request.head.ref == 'qa/artemis-negative-control-20261230'))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -45,6 +46,7 @@ jobs:
           gh api repos/Daddymean/Alterego/actions/artifacts/17893288649/zip > "$RUNNER_TEMP/artemis-qa/lab.zip"
           echo '670827d6cbf68379ca268c0069f1c861a0945af510968fde3376634ee51f9fa0  '"$RUNNER_TEMP/artemis-qa/lab.zip" | sha256sum -c -
       - name: Prepare pinned upstream capture dependencies (no device or credentials)
+        if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.ref == 'qa/artemis-deterministic-emulator-20261229'
         timeout-minutes: 8
         run: |
           set -euo pipefail
@@ -82,6 +84,8 @@ jobs:
             grep -E '^(Pkg.Revision|AndroidVersion.ApiLevel|SystemImage.Abi)=' "$sdk/$component/source.properties" || true
           done
       - name: Run deterministic lab within isolated namespace
+        env:
+          QA_OBSERVER_ENABLED: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.ref == 'qa/artemis-deterministic-emulator-20261229' }}
         run: |
           set -euo pipefail
           sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
@@ -92,11 +96,17 @@ jobs:
           trap cleanup EXIT
           sudo -n ip netns exec "$ns" ip link set lo up
           # Begin with an empty environment. No provider keys, GH token, proxy or remote ADB.
+          observer_env=()
+          case "$QA_OBSERVER_ENABLED" in
+            true) observer_env=(QA_ARTEMIS_ROOT="$lab/upstream" QA_ARTEMIS_PYTHON="$lab/upstream/.venv/bin/python");;
+            false) echo 'Baseline plus negative control only; ARTEMIS observer/engine not run.';;
+            *) echo 'Invalid observer mode' >&2; exit 1;;
+          esac
           status=0
           sudo -n ip netns exec "$ns" runuser -u "$(id -un)" -- env -i \
             PATH=/usr/bin:/bin HOME="$lab/home" ANDROID_SDK_ROOT="$sdk" \
             ANDROID_AVD_HOME="$lab/avd" QA_ARCHIVE="$lab/lab.zip" QA_APK="$lab/lab.apk" \
-            QA_PYTHON="$(command -v python3)" QA_ARTEMIS_ROOT="$lab/upstream" QA_ARTEMIS_PYTHON="$lab/upstream/.venv/bin/python" \
+            QA_PYTHON="$(command -v python3)" "${observer_env[@]}" \
             timeout --kill-after=15s 8m bash tools/artemis_emulator_run.sh | tee "$lab/receipt.txt" || status=$?
           cat "$lab/receipt.txt" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
