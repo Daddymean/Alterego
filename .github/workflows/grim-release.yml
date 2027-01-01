@@ -1,0 +1,140 @@
+name: Grim signed release APK
+
+# Builds a signed release APK from a version tag (v*) and attaches it to a
+# GitHub pre-release. Fails closed with a clear error if any signing secret is
+# missing. Never falls back to debug signing. Pull requests never see secrets.
+#
+# Required repository secrets:
+#   ALTEREGO_RELEASE_KEYSTORE_B64   base64 of the release keystore (alias "upload")
+#   ALTEREGO_RELEASE_STORE_PASSWORD keystore password
+#   ALTEREGO_RELEASE_KEY_PASSWORD   key password for alias "upload"
+# Optional repository variable:
+#   ALTEREGO_RELEASE_CERT_SHA256    expected signer certificate SHA-256 (hex).
+#                                   If set, the build fails when the APK signer differs.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check signing secrets are configured
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ALTEREGO_RELEASE_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.ALTEREGO_RELEASE_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ALTEREGO_RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [[ -n "${KEYSTORE_B64:-}" ]] || missing+=(ALTEREGO_RELEASE_KEYSTORE_B64)
+          [[ -n "${STORE_PASSWORD:-}" ]] || missing+=(ALTEREGO_RELEASE_STORE_PASSWORD)
+          [[ -n "${KEY_PASSWORD:-}" ]] || missing+=(ALTEREGO_RELEASE_KEY_PASSWORD)
+          if (( ${#missing[@]} )); then
+            echo "::error::Release signing is not configured. Missing repository secret(s): ${missing[*]}. No APK was built or published."
+            exit 1
+          fi
+          echo "All release signing secrets are present."
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk_root"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then sdkmanager="$(command -v sdkmanager)"; fi
+          "$sdkmanager" --sdk_root="$sdk_root" 'platforms;android-36.1' 'platforms;android-36' 'build-tools;36.0.0'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit tests and release lint
+        run: bash gradlew --no-daemon testDebugUnitTest lintRelease
+
+      - name: Restore release keystore and build signed release APK
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ALTEREGO_RELEASE_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.ALTEREGO_RELEASE_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ALTEREGO_RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ks="$RUNNER_TEMP/alterego-release.keystore"
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$ks"
+          export KEYSTORE_PATH="$ks"
+          bash gradlew --no-daemon assembleRelease
+          rm -f "$ks"
+
+      - name: Verify signature and record identity
+        shell: bash
+        env:
+          EXPECTED_CERT: ${{ vars.ALTEREGO_RELEASE_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          apk=app/build/outputs/apk/release/app-release.apk
+          test -f "$apk"
+          mkdir -p .release-outputs
+          "$sdk_root/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk" > .release-outputs/apk-signing.txt
+          actual="$(awk '/Signer #1 certificate SHA-256 digest:/ {print tolower($NF)}' .release-outputs/apk-signing.txt)"
+          test -n "$actual"
+          if [[ -n "$EXPECTED_CERT" ]]; then
+            expected="$(printf '%s' "$EXPECTED_CERT" | tr -d ': ' | tr '[:upper:]' '[:lower:]')"
+            if [[ "$expected" != "$actual" ]]; then
+              echo "::error::Release APK signer $actual does not match ALTEREGO_RELEASE_CERT_SHA256. Not publishing."
+              exit 1
+            fi
+          fi
+          "$sdk_root/build-tools/36.0.0/aapt2" dump badging "$apk" | grep '^package:' > .release-outputs/apk-identity.txt
+          version="$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" .release-outputs/apk-identity.txt)"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "${GITHUB_REF_NAME#v}" != "$version" && "${GITHUB_REF_NAME#v}" != "$version".* && "${GITHUB_REF_NAME#v}" != "$version"-* ]]; then
+            echo "::warning::Tag $GITHUB_REF_NAME does not start with versionName $version."
+          fi
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then name="grim-$GITHUB_REF_NAME.apk"; else name="grim-manual-$GITHUB_SHA.apk"; fi
+          cp "$apk" ".release-outputs/$name"
+          (cd .release-outputs && sha256sum "$name" > "$name.sha256")
+          git rev-parse HEAD > .release-outputs/commit.txt
+          cat .release-outputs/apk-identity.txt
+          echo "signer_sha256=$actual"
+
+      - name: Upload signed release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: grim-release-${{ github.run_id }}
+          path: .release-outputs/
+          if-no-files-found: error
+
+      - name: Attach APK to a GitHub pre-release (tags only)
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" .release-outputs/grim-"$GITHUB_REF_NAME".apk .release-outputs/grim-"$GITHUB_REF_NAME".apk.sha256 \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "Grim $GITHUB_REF_NAME" \
+            --notes "Signed release build of commit $(git rev-parse HEAD). $(cat .release-outputs/apk-identity.txt). Signer certificate SHA-256 is recorded in the workflow log. Pre-release until Keith promotes it."
+
+      - name: Remove local signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/alterego-release.keystore"
