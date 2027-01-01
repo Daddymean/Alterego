@@ -7,6 +7,9 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.cloud.OperationType
 import com.example.data.cloud.handleFirestoreError
 import com.example.util.LocalVaultProfile
+import com.example.util.FirebaseBootstrap
+import com.example.util.configureAppCheck
+import com.google.firebase.FirebaseApp
 import java.io.File
 import java.lang.reflect.Proxy
 import org.json.JSONObject
@@ -36,6 +39,8 @@ class LocalVaultStorageFallbackTest {
     @After
     fun tearDown() {
         LocalVaultProfile.preferencesForTests = null
+        LocalVaultProfile.firebaseConfiguredOverrideForTests = null
+        FirebaseApp.getApps(context).toList().forEach { it.delete() }
         prefs().edit().clear().commit()
         LocalVaultProfile.resetFileChecksForTests()
     }
@@ -96,6 +101,78 @@ class LocalVaultStorageFallbackTest {
         assertEquals(LocalVaultProfile.MODE_LOCAL, real.getString(LocalVaultProfile.KEY_MODE, null))
     }
 
+
+    @Test
+    fun failedExplicitCloudChoiceRollsBackAndRequiresNewConsent() {
+        val real = prefs()
+        assertTrue(LocalVaultProfile.setLocalSelected(context, true))
+        LocalVaultProfile.install(context)
+        LocalVaultProfile.firebaseConfiguredOverrideForTests = true
+        var failCloud = true
+        LocalVaultProfile.preferencesForTests = interceptModeCommit(real) { selected, editor ->
+            // Simulate an ambiguous/interrupted commit: both memory and disk may
+            // already contain Cloud despite the returned false result.
+            if (selected == false && failCloud) {
+                assertTrue(editor.commit())
+                false
+            } else editor.commit()
+        }
+        assertFalse(LocalVaultProfile.setLocalSelected(context, false))
+
+        assertTrue(LocalVaultProfile.isCloudBlockedForProcess())
+        assertEquals(LocalVaultProfile.LaunchMode.LOCAL_VAULT, LocalVaultProfile.launchMode(context))
+        assertEquals(LocalVaultProfile.MODE_LOCAL, real.getString(LocalVaultProfile.KEY_MODE, null))
+        assertTrue(real.getBoolean(LocalVaultProfile.KEY_LOCAL_SELECTED, false))
+        configureAppCheck(context, null)
+        FirebaseBootstrap.ensureInitializedIfCloudMode(context)
+        assertTrue(FirebaseApp.getApps(context).isEmpty())
+
+        failCloud = false
+        // Fixing disk availability alone must not enable Cloud.
+        LocalVaultProfile.resetFileChecksForTests()
+        assertTrue(LocalVaultProfile.isCloudBlocked(context))
+        assertTrue(LocalVaultProfile.setLocalSelected(context, false))
+        assertTrue(LocalVaultProfile.isCloudModeActive(context))
+    }
+
+    @Test
+    fun failedCloudChoiceAndFailedRollbackRemainLocalAfterSimulatedProcessRestart() {
+        val real = prefs()
+        assertTrue(LocalVaultProfile.setLocalSelected(context, true))
+        LocalVaultProfile.install(context)
+        LocalVaultProfile.firebaseConfiguredOverrideForTests = true
+        var failRollback = true
+        LocalVaultProfile.preferencesForTests = interceptModeCommit(real) { selected, editor ->
+            if (selected == false) {
+                assertTrue(editor.commit())
+                throw IllegalStateException("Synthetic interruption after writing cloud")
+            }
+            if (failRollback) false else editor.commit()
+        }
+        assertFalse(LocalVaultProfile.setLocalSelected(context, false))
+        assertEquals("Fault injection must leave stale Cloud bytes on disk", LocalVaultProfile.MODE_CLOUD,
+            real.getString(LocalVaultProfile.KEY_MODE, null))
+        assertTrue(file().readText().contains(">cloud<"))
+
+        assertTrue(LocalVaultProfile.isCloudBlocked(context))
+        LocalVaultProfile.resetFileChecksForTests()
+        // The actual disk still contains Cloud; only a durable veto can make
+        // this independent of the process's in-memory fail-closed state.
+        assertTrue(LocalVaultProfile.isCloudBlockedForProcess())
+        assertEquals(LocalVaultProfile.LaunchMode.LOCAL_VAULT, LocalVaultProfile.launchMode(context))
+        configureAppCheck(context, null)
+        FirebaseBootstrap.ensureInitializedIfCloudMode(context)
+        assertTrue(FirebaseApp.getApps(context).isEmpty())
+
+        failRollback = false
+        assertTrue(LocalVaultProfile.isCloudBlocked(context))
+        assertEquals(LocalVaultProfile.MODE_LOCAL, real.getString(LocalVaultProfile.KEY_MODE, null))
+        assertTrue(real.getBoolean(LocalVaultProfile.KEY_LOCAL_SELECTED, false))
+        LocalVaultProfile.preferencesForTests = null
+        LocalVaultProfile.resetFileChecksForTests()
+        assertTrue(LocalVaultProfile.isCloudBlocked(context))
+    }
+
     @Test
     fun installedContextIsApplicationContext() {
         LocalVaultProfile.install(ContextWrapper(context))
@@ -116,5 +193,32 @@ class LocalVaultStorageFallbackTest {
             "users/[redacted]/journalEntries/[redacted]",
             JSONObject(log).getString("path").replace("\\/", "/")
         )
+    }
+}
+
+/** Intercepts only persistence outcomes; all preference reads and edits are real. */
+internal fun interceptModeCommit(
+    real: SharedPreferences,
+    onCommit: (Boolean?, SharedPreferences.Editor) -> Boolean
+): SharedPreferences = object : SharedPreferences by real {
+    override fun edit(): SharedPreferences.Editor {
+        val editor = real.edit()
+        var selected: Boolean? = null
+        lateinit var proxy: SharedPreferences.Editor
+        proxy = Proxy.newProxyInstance(
+            SharedPreferences.Editor::class.java.classLoader,
+            arrayOf(SharedPreferences.Editor::class.java)
+        ) { _, method, args ->
+            if (method.name == "putString" && args?.get(0) == LocalVaultProfile.KEY_MODE) {
+                selected = args?.get(1) == LocalVaultProfile.MODE_LOCAL
+            }
+            if (method.name == "commit") {
+                onCommit(selected, editor)
+            } else {
+                val result = if (args == null) method.invoke(editor) else method.invoke(editor, *args)
+                if (result === editor) proxy else result
+            }
+        } as SharedPreferences.Editor
+        return proxy
     }
 }
