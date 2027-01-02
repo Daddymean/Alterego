@@ -54,6 +54,60 @@ done
 "$build/test_downlink_scope"
 "$build/test_companion_protocol"
 
+"$cc" -std=c11 -Wall -Wextra -Werror -Wconversion -pedantic -O1 -g \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I "$here/../components/watch_power/include" \
+  -I "$here/../components/gadgetbridge_ble/include" \
+  "$here/../components/watch_power/watch_power.c" \
+  "$here/../components/gadgetbridge_ble/gadgetbridge_ble.c" \
+  "$here/test_sylkron_power_gb.c" -lm -o "$build/test_sylkron_power_gb"
+"$build/test_sylkron_power_gb"
+
+"$cc" -std=c11 -Wall -Wextra -Werror -Wconversion -pedantic -O1 -g \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I "$here/../components/buzzlink_audio/include" \
+  "$here/../components/buzzlink_audio/buzz_crc16.c" \
+  "$here/../components/buzzlink_audio/buzz_proto.c" \
+  "$here/../components/buzzlink_audio/buzz_audio_watch.c" \
+  "$here/test_buzzlink_audio.c" -lm -o "$build/test_buzzlink_audio"
+"$build/test_buzzlink_audio"
+
+"$cc" -std=c11 -Wall -Wextra -Werror -Wconversion -pedantic -O1 -g \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I "$here/../components/live_peer/include" \
+  -I "$here/../components/buzzlink_audio/include" \
+  "$here/../components/live_peer/live_peer.c" \
+  "$here/../components/buzzlink_audio/buzz_audio_watch.c" \
+  "$here/test_live_peer.c" -lm -o "$build/test_live_peer"
+"$build/test_live_peer"
+
+"$cc" -std=c11 -Wall -Wextra -Werror -Wconversion -pedantic -O1 -g \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I "$here/../components/slate_cards/include" \
+  -I "$here/../components/watch_power/include" \
+  "$here/../components/slate_cards/slate_config.c" \
+  "$here/../components/slate_cards/slate_state.c" \
+  "$here/../components/slate_cards/slate_layout.c" \
+  "$here/../components/slate_cards/slate_ble_transport.c" \
+  "$here/test_slate_cards.c" -lm -o "$build/test_slate_cards"
+"$build/test_slate_cards"
+
+"$cc" -std=c11 -Wall -Wextra -Werror -Wconversion -pedantic -O1 -g \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I "$here/../components/voice_dial/include" \
+  -I "$here/../components/watch_power/include" \
+  "$here/../components/voice_dial/voice_dial.c" \
+  "$here/test_voice_dial.c" -lm -o "$build/test_voice_dial"
+"$build/test_voice_dial"
+
+"$cc" -std=c11 -Wall -Wextra -Werror -Wconversion -pedantic -O1 -g \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I "$here/../components/deskbot_face/include" \
+  -I "$here/../components/watch_power/include" \
+  "$here/../components/deskbot_face/deskbot_face.c" \
+  "$here/test_deskbot_face.c" -lm -o "$build/test_deskbot_face"
+"$build/test_deskbot_face"
+
 src="$root/app/src/main/java/com/example/data/companion"
 kotlin_srcs=("$src/CompanionEvent.kt" "$src/ble/CompanionBleProtocol.kt" "$src/ble/CompanionWireCodec.kt" "$here/kotlin/KotlinCrossCheck.kt")
 rm -rf "$build/kotlin"

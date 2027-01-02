@@ -1,0 +1,1035 @@
+// Host unit tests for `litert_plan.h` (zero LiteRT link dependency).
+#include "litert_plan.h"
+
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <cassert>
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+static void write_file(const std::string& path, const std::string& body) {
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    assert(f.good());
+    f.write(body.data(), static_cast<std::streamsize>(body.size()));
+    assert(f.good());
+}
+
+static std::string read_file_text(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    assert(f.good());
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+namespace {
+
+struct FaultInjectState {
+    int symlink_calls = 0;
+    int fail_symlink_on = 0;
+    int symlink_errno = EIO;
+    int rename_calls = 0;
+    int exchange_calls = 0;
+    bool force_exchange_enosys = false;
+
+    void reset() { *this = FaultInjectState{}; }
+};
+
+FaultInjectState g_fault;
+
+int fi_symlinkat(const char* target, int newdirfd, const char* linkpath) {
+    ++g_fault.symlink_calls;
+    if (g_fault.fail_symlink_on > 0 && g_fault.symlink_calls == g_fault.fail_symlink_on) {
+        errno = g_fault.symlink_errno;
+        return -1;
+    }
+    return voice_litert::detail::default_symlinkat(target, newdirfd, linkpath);
+}
+
+int fi_renameat(int olddirfd, const char* oldpath, int newdirfd, const char* newpath) {
+    ++g_fault.rename_calls;
+    return voice_litert::detail::default_renameat(olddirfd, oldpath, newdirfd, newpath);
+}
+
+int fi_exchange_dir(int dirfd, const char* tmp_name, const char* leaf_name) {
+    ++g_fault.exchange_calls;
+    if (g_fault.force_exchange_enosys) {
+        errno = ENOSYS;
+        return -1;
+    }
+    return voice_litert::detail::default_exchange_dir(dirfd, tmp_name, leaf_name);
+}
+
+voice_litert::detail::VendorReconcileOps fault_ops() {
+    return voice_litert::detail::VendorReconcileOps{
+        &fi_symlinkat,
+        &fi_renameat,
+        &fi_exchange_dir,
+    };
+}
+
+}  // namespace
+
+int main() {
+    // 1. Target tag classification & Android CPU rejection
+    assert(voice_litert::classify_litert_target_tag(nullptr) == voice_litert::TargetKind::AutoSelfProbe);
+    assert(voice_litert::classify_litert_target_tag("") == voice_litert::TargetKind::AutoSelfProbe);
+    assert(voice_litert::classify_litert_target_tag("litert:npu") == voice_litert::TargetKind::Npu);
+    assert(voice_litert::classify_litert_target_tag("litert:gpu") == voice_litert::TargetKind::Gpu);
+    assert(voice_litert::classify_litert_target_tag("litert:cpu") == voice_litert::TargetKind::Cpu);
+    assert(voice_litert::classify_litert_target_tag("qnn:v79") == voice_litert::TargetKind::Unsupported);
+    assert(voice_litert::classify_litert_target_tag("litert:tpu") == voice_litert::TargetKind::Unsupported);
+
+    assert(!voice_litert::is_litert_cpu_allowed(true, "1"));
+    assert(!voice_litert::is_litert_cpu_allowed(true, nullptr));
+    assert(!voice_litert::is_litert_cpu_allowed(false, nullptr));
+    assert(!voice_litert::is_litert_cpu_allowed(false, "0"));
+    assert(voice_litert::is_litert_cpu_allowed(false, "1"));
+
+    // 1a. MediaTek Neuron adapter candidates preserve existing priority and append generic name
+    {
+        const char* expected[] = {
+            "libneuronusdk_adapter.mtk.so",
+            "libneuron_adapter_mgvi.so",
+            "libneuronusdk_adapter.10.mtk.so",
+            "libneuronusdk_adapter.9.mtk.so",
+            "libneuronusdk_adapter.8.mtk.so",
+            "libneuron_adapter.so",
+            "libneuronusdk_adapter.so",
+        };
+        constexpr size_t kExpectedCount = sizeof(expected) / sizeof(expected[0]);
+        constexpr size_t kActualCount =
+            sizeof(voice_litert::kMtkNeuronAdapterCandidates) /
+            sizeof(voice_litert::kMtkNeuronAdapterCandidates[0]);
+        static_assert(kActualCount == kExpectedCount);
+        for (size_t i = 0; i < kExpectedCount; ++i) {
+            assert(std::string(voice_litert::kMtkNeuronAdapterCandidates[i]) == expected[i]);
+        }
+    }
+
+    // 1b. Auto-register accelerator mask isolates each requested target strictly
+    {
+        constexpr uint32_t kCpu = 1u << 0;
+        constexpr uint32_t kGpu = 1u << 1;
+        constexpr uint32_t kNpu = 1u << 2;
+        static_assert(voice_litert::auto_register_accelerators_mask(
+                          voice_litert::TargetKind::Npu, kNpu, kGpu, kCpu) == kNpu);
+        static_assert(voice_litert::auto_register_accelerators_mask(
+                          voice_litert::TargetKind::Gpu, kNpu, kGpu, kCpu) == kGpu);
+        static_assert(voice_litert::auto_register_accelerators_mask(
+                          voice_litert::TargetKind::Cpu, kNpu, kGpu, kCpu) == kCpu);
+        static_assert(voice_litert::auto_register_accelerators_mask(
+                          voice_litert::TargetKind::AutoSelfProbe, kNpu, kGpu, kCpu) == 0u);
+        static_assert(voice_litert::auto_register_accelerators_mask(
+                          voice_litert::TargetKind::Unsupported, kNpu, kGpu, kCpu) == 0u);
+        assert(voice_litert::auto_register_accelerators_mask(
+                   voice_litert::TargetKind::Npu, kNpu, kGpu, kCpu) == kNpu);
+        assert(voice_litert::auto_register_accelerators_mask(
+                   voice_litert::TargetKind::Gpu, kNpu, kGpu, kCpu) == kGpu);
+        assert(voice_litert::auto_register_accelerators_mask(
+                   voice_litert::TargetKind::Cpu, kNpu, kGpu, kCpu) == kCpu);
+        assert(voice_litert::auto_register_accelerators_mask(
+                   voice_litert::TargetKind::AutoSelfProbe, kNpu, kGpu, kCpu) == 0u);
+        assert(voice_litert::auto_register_accelerators_mask(
+                   voice_litert::TargetKind::Unsupported, kNpu, kGpu, kCpu) == 0u);
+    }
+
+    // 1c. MediaTek opaque option disables NeuronCompilation_getSupportedOperations on MediaTek NPU
+    {
+        assert(std::string(voice_litert::kMediatekOpaqueOptionsId) == "mediatek");
+        assert(std::string(voice_litert::kMediatekDisableGetSupportedOpsToml) ==
+               "use_get_supported_operations = false\n");
+
+        const char* expected_toml = "use_get_supported_operations = false\n";
+        assert(std::string(voice_litert::mediatek_compile_options_toml(
+                   voice_litert::TargetKind::Npu, true)) == expected_toml);
+        assert(voice_litert::mediatek_compile_options_toml(
+                   voice_litert::TargetKind::Npu, false) == nullptr);
+        assert(voice_litert::mediatek_compile_options_toml(
+                   voice_litert::TargetKind::Gpu, true) == nullptr);
+        assert(voice_litert::mediatek_compile_options_toml(
+                   voice_litert::TargetKind::Gpu, false) == nullptr);
+        assert(voice_litert::mediatek_compile_options_toml(
+                   voice_litert::TargetKind::Cpu, true) == nullptr);
+        assert(voice_litert::mediatek_compile_options_toml(
+                   voice_litert::TargetKind::Cpu, false) == nullptr);
+        assert(voice_litert::mediatek_compile_options_toml(
+                   voice_litert::TargetKind::AutoSelfProbe, true) == nullptr);
+        assert(voice_litert::mediatek_compile_options_toml(
+                   voice_litert::TargetKind::AutoSelfProbe, false) == nullptr);
+        assert(voice_litert::mediatek_compile_options_toml(
+                   voice_litert::TargetKind::Unsupported, true) == nullptr);
+        assert(voice_litert::mediatek_compile_options_toml(
+                   voice_litert::TargetKind::Unsupported, false) == nullptr);
+    }
+
+    // 2. Finiteness checks
+    {
+        const float ok[3] = {0.0f, -1.5f, 42.25f};
+        const float nan_v[2] = {1.0f, std::numeric_limits<float>::quiet_NaN()};
+        const float inf_v[2] = {std::numeric_limits<float>::infinity(), 0.0f};
+        assert(voice_litert::all_finite_f32(ok, 3));
+        assert(voice_litert::all_finite_f32(nullptr, 0));
+        assert(!voice_litert::all_finite_f32(nullptr, 1));
+        assert(!voice_litert::all_finite_f32(nan_v, 2));
+        assert(!voice_litert::all_finite_f32(inf_v, 2));
+    }
+
+    // 3. Subgraph ID safety
+    assert(voice_litert::is_safe_subgraph_id("voxcpm2.locdit.b1"));
+    assert(voice_litert::is_safe_subgraph_id("voxcpm2.locenc.b4"));
+    assert(!voice_litert::is_safe_subgraph_id(""));
+    assert(!voice_litert::is_safe_subgraph_id("../escape"));
+    assert(!voice_litert::is_safe_subgraph_id(".hidden"));
+    assert(!voice_litert::is_safe_subgraph_id("a/b"));
+
+    // 4. Delegation metrics formatting
+    {
+        const std::string s = voice_litert::format_delegation_summary(
+            42, {{"NpuAccelerator", 38}, {"CpuAccelerator", 4}});
+        assert(s == "delegated=38/42 nodes [NpuAccelerator:38,CpuAccelerator:4]");
+        const std::string zero = voice_litert::format_delegation_summary(
+            10, {{"XNNPACK", 10}});
+        assert(zero == "delegated=0/10 nodes [XNNPACK:10]");
+    }
+
+    // 5. Stateless plan reflection & matching (VoxCPM2 LocDiT B1 / B4 & LocEnc)
+    auto td = [](const std::string& name, std::vector<int64_t> shape, bool is_f32 = true) {
+        voice_litert::TensorDesc d;
+        d.name = name;
+        d.is_float32 = is_f32;
+        d.shape = std::move(shape);
+        return d;
+    };
+    auto make_in = [](const char* name, float* buf, std::initializer_list<uint32_t> dims) {
+        VoiceTensorIn t{};
+        t.name = name;
+        t.data = buf;
+        t.rank = static_cast<uint32_t>(dims.size());
+        size_t i = 0;
+        for (uint32_t d : dims) t.dims[i++] = d;
+        return t;
+    };
+    auto make_out = [](const char* name, float* buf, std::initializer_list<uint32_t> dims) {
+        VoiceTensorOut t{};
+        t.name = name;
+        t.data = buf;
+        t.rank = static_cast<uint32_t>(dims.size());
+        size_t i = 0;
+        for (uint32_t d : dims) t.dims[i++] = d;
+        return t;
+    };
+
+    {
+        // LocDiT B4 (shared batch=4, sin_t/sin_dt unbatched)
+        voice_litert::StatelessPlan plan;
+        std::string err;
+        assert(voice_litert::build_stateless_plan(
+            {
+                td("x_in", {4, 4, 64}),
+                td("mu_in", {4, 2, 1024}),
+                td("cond_in", {4, 4, 64}),
+                td("sin_t", {1, 1024}),
+                td("sin_dt", {1, 1024}),
+            },
+            {td("vel_out", {4, 8, 64})},
+            4u, &plan, &err));
+        assert(plan.static_batch == 4u);
+        assert(plan.inputs[0].batched && !plan.inputs[3].batched && plan.outputs[0].batched);
+
+        float dummy = 0.0f;
+        uint32_t in_map[5]{}, out_map[1]{};
+        size_t in_copy[5]{}, out_copy[1]{};
+        // Reordered partial batch=2
+        VoiceTensorIn call_b2[5] = {
+            make_in("sin_dt", &dummy, {1, 1024}),
+            make_in("mu_in", &dummy, {2, 2, 1024}),
+            make_in("x_in", &dummy, {2, 4, 64}),
+            make_in("cond_in", &dummy, {2, 4, 64}),
+            make_in("sin_t", &dummy, {1, 1024}),
+        };
+        VoiceTensorOut out_b2[1] = {make_out("vel_out", &dummy, {2, 8, 64})};
+        assert(voice_litert::match_stateless_call(
+            plan, 2u, call_b2, 5u, out_b2, 1u, in_map, out_map, in_copy, out_copy, &err));
+        assert(in_copy[0] == 512u && in_copy[1] == 4096u && out_copy[0] == 1024u);
+
+        // Pre-padded batch=2 with dims[0]=4
+        VoiceTensorIn call_b4[5] = {
+            make_in("x_in", &dummy, {4, 4, 64}),
+            make_in("mu_in", &dummy, {4, 2, 1024}),
+            make_in("cond_in", &dummy, {4, 4, 64}),
+            make_in("sin_t", &dummy, {1, 1024}),
+            make_in("sin_dt", &dummy, {1, 1024}),
+        };
+        VoiceTensorOut out_b4[1] = {make_out("vel_out", &dummy, {4, 8, 64})};
+        assert(voice_litert::match_stateless_call(
+            plan, 2u, call_b4, 5u, out_b4, 1u, in_map, out_map, in_copy, out_copy, &err));
+        assert(in_copy[0] == 1024u && out_copy[0] == 2048u);
+
+        // Negative cases: mismatch lanes, batch_size=5, duplicate, unknown, non-f32, dynamic dim
+        assert(!voice_litert::match_stateless_call(
+            plan, 2u, call_b2, 5u, out_b4, 1u, in_map, out_map, in_copy, out_copy, &err));
+        assert(!voice_litert::match_stateless_call(
+            plan, 5u, call_b4, 5u, out_b4, 1u, in_map, out_map, in_copy, out_copy, &err));
+        call_b2[0].name = "x_in";
+        assert(!voice_litert::match_stateless_call(
+            plan, 2u, call_b2, 5u, out_b2, 1u, in_map, out_map, in_copy, out_copy, &err));
+        call_b2[0].name = "unknown";
+        assert(!voice_litert::match_stateless_call(
+            plan, 2u, call_b2, 5u, out_b2, 1u, in_map, out_map, in_copy, out_copy, &err));
+
+        voice_litert::StatelessPlan bad;
+        assert(!voice_litert::build_stateless_plan({td("x", {1, 4}, false)}, {td("y", {1, 4})}, 4u, &bad, &err));
+        assert(!voice_litert::build_stateless_plan({td("x", {1, -1})}, {td("y", {1, 4})}, 4u, &bad, &err));
+        assert(!voice_litert::build_stateless_plan({td("x", {1, 2, 3, 4, 5})}, {td("y", {1, 4})}, 4u, &bad, &err));
+        // UINT32_MAX shape overflow guard (parity with QNN graph_plan.h)
+        const int64_t too_big = static_cast<int64_t>(std::numeric_limits<uint32_t>::max()) + 1;
+        size_t numel_out = 0u;
+        assert(!voice_litert::checked_shape_numel({1, too_big}, &numel_out));
+        assert(!voice_litert::build_stateless_plan({td("x", {1, too_big})}, {td("y", {1, 4})}, 4u, &bad, &err));
+        assert(voice_litert::checked_shape_numel({1, static_cast<int64_t>(std::numeric_limits<uint32_t>::max())}, &numel_out));
+        assert(numel_out == static_cast<size_t>(std::numeric_limits<uint32_t>::max()));
+    }
+
+    // 5b. Perf hint and stateless run params validation
+    {
+        std::string verr;
+        assert(voice_litert::validate_perf_hint(VOICE_PERF_BURST, &verr));
+        assert(voice_litert::validate_perf_hint(VOICE_PERF_SUSTAINED, &verr));
+        assert(voice_litert::validate_perf_hint(VOICE_PERF_BALANCED, &verr));
+        assert(voice_litert::validate_perf_hint(VOICE_PERF_ECO, &verr));
+        assert(!voice_litert::validate_perf_hint(VOICE_PERF_ECO + 1u, &verr));
+
+        assert(!voice_litert::validate_stateless_run_params(nullptr, &verr));
+        VoiceAccelRunParams p{};
+        p.batch_size = 1u;
+        p.perf_hint = VOICE_PERF_BALANCED;
+        p.seq_pos = 0u;
+        p.flags = 0u;
+        assert(voice_litert::validate_stateless_run_params(&p, &verr));
+
+        p.perf_hint = VOICE_PERF_ECO + 1u;
+        assert(!voice_litert::validate_stateless_run_params(&p, &verr));
+        p.perf_hint = VOICE_PERF_BALANCED;
+
+        p.seq_pos = 1u;
+        assert(!voice_litert::validate_stateless_run_params(&p, &verr));
+        p.seq_pos = 0u;
+
+        p.flags = 1u;
+        assert(!voice_litert::validate_stateless_run_params(&p, &verr));
+        p.flags = 0u;
+
+        p.reserved[3] = 7u;
+        assert(!voice_litert::validate_stateless_run_params(&p, &verr));
+    }
+
+    // 6. Manifest verification (`accel_bundle_manifest.json`) & TOCTOU-free buffer load
+    const char* env_tmp = std::getenv("TMPDIR");
+    const std::string tmp_root =
+        (env_tmp != nullptr && env_tmp[0] != '\0') ? std::string(env_tmp) : std::string(".");
+    const std::string tmp =
+        voice_qnn::join_path_simple(tmp_root, "voice_litert_plan_test_" + std::to_string(::getpid()));
+    std::filesystem::remove_all(tmp);
+    assert(::mkdir(tmp.c_str(), 0755) == 0);
+
+    // 6a. Compile cache dir resolver (version/fingerprint-isolated outside Android gen_<16hex> / bundle dir)
+    assert(voice_litert::resolve_litert_compile_cache_dir(
+               "/data/user/0/io.bellbird.tts/cache/accel/litert/gen_0123456789abcdef",
+               "lib_0123456789abcdef") ==
+           "/data/user/0/io.bellbird.tts/cache/litert_compile_cache/lib_0123456789abcdef_gen_0123456789abcdef");
+    assert(voice_litert::resolve_litert_compile_cache_dir(
+               "/data/user/0/io.bellbird.tts/cache/accel/litert/gen_0123456789abcdef/", "2.6.0-rc1") ==
+           "/data/user/0/io.bellbird.tts/cache/litert_compile_cache/2.6.0-rc1_gen_0123456789abcdef");
+    assert(voice_litert::resolve_litert_compile_cache_dir(
+               "/data/user/0/io.bellbird.tts/cache/accel/litert/gen_0123456789abcdef", "").empty());
+    assert(voice_litert::resolve_litert_compile_cache_dir(
+               "/data/user/0/io.bellbird.tts/cache/accel/litert/gen_0123456789abcdef", "../evil").empty());
+    assert(voice_litert::resolve_litert_compile_cache_dir(
+               "/some/bundle/dir", "lib_0123456789abcdef").empty());
+
+    const uint8_t fp[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    const std::string fp_hex = voice_qnn::hex_fingerprint16(fp);
+    const std::string sg = "voxcpm2.locdit.b1";
+    const std::string fname = sg + ".tflite";
+    const std::string fpath = voice_qnn::join_path_simple(tmp, fname);
+    write_file(fpath, "TFL3_FAKE_MODEL_PAYLOAD");
+    const std::string fsha = voice_qnn::sha256_file_hex(fpath);
+
+    std::string merr;
+    // Missing manifest fails closed
+    assert(!voice_litert::verify_litert_bundle_manifest(tmp, fp, "litert:npu", sg, fname, &merr));
+
+    auto write_manifest = [&](const std::string& body) {
+        write_file(voice_qnn::join_path_simple(tmp, "accel_bundle_manifest.json"), body);
+    };
+
+    const std::string good_json =
+        "{\"schema_version\":1,\"runtime_abi\":3,\"backend_id\":\"litert\","
+        "\"target_tag\":\"litert:npu\",\"model_fp\":\"" + fp_hex + "\","
+        "\"subgraphs\":{\"" + sg + "\":{\"files\":{\"" + fname + "\":\"" + fsha + "\"}}}}";
+    write_manifest(good_json);
+    voice_litert::MappedFile loaded_map;
+    assert(voice_litert::verify_litert_bundle_manifest(
+        tmp, fp, "litert:npu", sg, fname, &merr, &loaded_map));
+    assert(static_cast<bool>(loaded_map));
+    assert(!loaded_map.empty());
+    assert(loaded_map.size() == std::strlen("TFL3_FAKE_MODEL_PAYLOAD"));
+    assert(std::string(
+               reinterpret_cast<const char*>(loaded_map.data()),
+               loaded_map.size()) == "TFL3_FAKE_MODEL_PAYLOAD");
+    // Drop clean file-backed pages and verify transparent page-fault reload (zero UAF).
+    loaded_map.advise_dontneed();
+    assert(std::string(
+               reinterpret_cast<const char*>(loaded_map.data()),
+               loaded_map.size()) == "TFL3_FAKE_MODEL_PAYLOAD");
+
+    // Wrong target_tag / model_fp / runtime_abi / backend_id must fail
+    assert(!voice_litert::verify_litert_bundle_manifest(tmp, fp, "litert:gpu", sg, fname, &merr));
+    // runtime_compat.litert_version compatibility & malformed checks
+    auto rc_manifest = [&](const std::string& rc) {
+        return "{\"schema_version\":1,\"runtime_abi\":3,\"backend_id\":\"litert\","
+               "\"target_tag\":\"litert:npu\",\"model_fp\":\"" + fp_hex + "\"," + rc +
+               "\"subgraphs\":{\"" + sg + "\":{\"files\":{\"" + fname + "\":\"" + fsha + "\"}}}}";
+    };
+    assert(voice_litert::is_valid_litert_version("2.5"));
+    assert(voice_litert::is_valid_litert_version("2.5.0"));
+    assert(voice_litert::is_valid_litert_version("2.5.0-rc.1+build.42"));
+    for (const char* bad_ver : {"", "..", "2", "2.", "2.5.", "2.5.foo", "2.5+", "2.5-", "2.5.0.1", "2.5..0", "2.5.0-rc..1", "2.5.0+build."}) {
+        assert(!voice_litert::is_valid_litert_version(bad_ver));
+    }
+    // Fallback to compile-time SDK version rejects incompatible 2.6.0 when runtime symbol is absent.
+    const std::string fallback_ver = voice_litert::select_litert_compat_version("", "2.5.0");
+    assert(fallback_ver == "2.5.0");
+    assert(voice_litert::select_litert_compat_version("2.7.1", "2.5.0") == "2.7.1");
+    write_manifest(rc_manifest("\"runtime_compat\":{\"litert_version\":\"2.6.0\"},"));
+    assert(!voice_litert::verify_litert_bundle_manifest(
+        tmp, fp, "litert:npu", sg, fname, &merr, nullptr, 1024u * 1024u, fallback_ver));
+    write_manifest(rc_manifest("\"runtime_compat\":{\"litert_version\":\"2.5.3\"},"));
+    assert(voice_litert::verify_litert_bundle_manifest(
+        tmp, fp, "litert:npu", sg, fname, &merr, nullptr, 1024u * 1024u, "2.5.0"));
+    assert(!voice_litert::verify_litert_bundle_manifest(
+        tmp, fp, "litert:npu", sg, fname, &merr, nullptr, 1024u * 1024u, "2.6.0"));
+    // Unknown runtime version still rejects malformed manifest versions.
+    write_manifest(rc_manifest("\"runtime_compat\":{\"litert_version\":\"2.5.foo\"},"));
+    assert(!voice_litert::verify_litert_bundle_manifest(
+        tmp, fp, "litert:npu", sg, fname, &merr, nullptr, 1024u * 1024u, ""));
+    for (const char* bad_rc : {
+             "\"runtime_compat\":[],",
+             "\"runtime_compat\":{\"litert_version\":\"\"},",
+             "\"runtime_compat\":{\"litert_version\":\"2.5+\"},",
+             "\"runtime_compat\":{\"litert_version\":\"bad!\"},",
+             "\"runtime_compat\":{\"litert_version\":25},",
+             "\"runtime_compat\":{\"litert_version\":null},",
+         }) {
+        write_manifest(rc_manifest(bad_rc));
+        assert(!voice_litert::verify_litert_bundle_manifest(
+            tmp, fp, "litert:npu", sg, fname, &merr, nullptr, 1024u * 1024u, "2.5.0"));
+    }
+    uint8_t wrong_fp[16];
+    std::memcpy(wrong_fp, fp, 16);
+    wrong_fp[0] ^= 0xFFu;
+    assert(!voice_litert::verify_litert_bundle_manifest(tmp, wrong_fp, "litert:npu", sg, fname, &merr));
+    write_manifest(
+        "{\"schema_version\":1,\"runtime_abi\":2,\"backend_id\":\"litert\","
+        "\"target_tag\":\"litert:npu\",\"model_fp\":\"" + fp_hex + "\","
+        "\"subgraphs\":{\"" + sg + "\":{\"files\":{\"" + fname + "\":\"" + fsha + "\"}}}}");
+    assert(!voice_litert::verify_litert_bundle_manifest(tmp, fp, "litert:npu", sg, fname, &merr));
+    write_manifest(
+        "{\"schema_version\":1,\"runtime_abi\":3,\"backend_id\":\"qnn\","
+        "\"target_tag\":\"litert:npu\",\"model_fp\":\"" + fp_hex + "\","
+        "\"subgraphs\":{\"" + sg + "\":{\"files\":{\"" + fname + "\":\"" + fsha + "\"}}}}");
+    assert(!voice_litert::verify_litert_bundle_manifest(tmp, fp, "litert:npu", sg, fname, &merr));
+
+    // Tampered .tflite bytes must fail SHA-256 check and leave out_primary_map empty
+    write_manifest(good_json);
+    write_file(fpath, "TAMPERED_TFLITE_BYTES");
+    assert(!voice_litert::verify_litert_bundle_manifest(tmp, fp, "litert:npu", sg, fname, &merr));
+    assert(!voice_litert::verify_litert_bundle_manifest(
+        tmp, fp, "litert:npu", sg, fname, &merr, &loaded_map));
+    assert(!loaded_map && loaded_map.empty() && loaded_map.data() == nullptr && loaded_map.size() == 0u);
+
+    // Symlinked .tflite must fail O_NOFOLLOW check
+    const std::string ext_file = voice_qnn::join_path_simple(tmp_root, "voice_litert_ext_" + std::to_string(::getpid()) + ".tflite");
+    write_file(ext_file, "TFL3_FAKE_MODEL_PAYLOAD");
+    ::unlink(fpath.c_str());
+    assert(::symlink(ext_file.c_str(), fpath.c_str()) == 0);
+    assert(!voice_litert::verify_litert_bundle_manifest(tmp, fp, "litert:npu", sg, fname, &merr));
+
+    // 7. MappedFile direct tests: move-only contract, multi-page MADV_DONTNEED, unlink safety,
+    //    error paths (null out_map, missing, symlink, empty, > max_bytes), idempotent reset().
+    static_assert(!std::is_copy_constructible_v<voice_litert::MappedFile>);
+    static_assert(!std::is_copy_assignable_v<voice_litert::MappedFile>);
+    static_assert(std::is_move_constructible_v<voice_litert::MappedFile>);
+    static_assert(std::is_move_assignable_v<voice_litert::MappedFile>);
+
+    {
+        voice_litert::MappedFile empty_map;
+        assert(!empty_map && empty_map.empty() && empty_map.data() == nullptr && empty_map.size() == 0u);
+        empty_map.advise_dontneed();  // safe no-op
+        empty_map.reset();
+        empty_map.reset();
+
+        std::string map_err;
+        assert(!voice_litert::map_regular_file_nofollow(ext_file, 1024u, nullptr, &map_err));
+        assert(!voice_litert::map_regular_file_nofollow(
+            voice_qnn::join_path_simple(tmp, "does_not_exist.tflite"), 1024u, &empty_map, &map_err));
+        assert(!empty_map);
+        // Symlink rejected
+        assert(!voice_litert::map_regular_file_nofollow(fpath, 1024u, &empty_map, &map_err));
+        assert(!empty_map);
+
+        // Empty file rejected
+        const std::string zero_file = voice_qnn::join_path_simple(tmp, "empty.tflite");
+        write_file(zero_file, "");
+        assert(!voice_litert::map_regular_file_nofollow(zero_file, 1024u, &empty_map, &map_err));
+        assert(!empty_map);
+
+        // Exceeds max_bytes rejected
+        assert(!voice_litert::map_regular_file_nofollow(ext_file, 4u, &empty_map, &map_err));
+        assert(!empty_map);
+
+        // Multi-page file (64 KiB + 17 bytes): map, unlink, advise_dontneed, read back, move, reset
+        const std::string mp_path = voice_qnn::join_path_simple(tmp, "multipage.tflite");
+        std::string mp_payload(65536u + 17u, '\0');
+        for (size_t i = 0; i < mp_payload.size(); ++i) {
+            mp_payload[i] = static_cast<char>((i * 37u + 13u) & 0xFFu);
+        }
+        write_file(mp_path, mp_payload);
+
+        voice_litert::MappedFile m1;
+        assert(voice_litert::map_regular_file_nofollow(mp_path, mp_payload.size(), &m1, &map_err));
+        assert(static_cast<bool>(m1) && m1.size() == mp_payload.size());
+        const uint8_t* orig_ptr = m1.data();
+        const size_t orig_size = m1.size();
+
+        // Unlink after map succeeds; fd is already closed, kernel keeps inode pinned (no SIGBUS).
+        assert(::unlink(mp_path.c_str()) == 0);
+        m1.advise_dontneed();
+        assert(std::memcmp(m1.data(), mp_payload.data(), mp_payload.size()) == 0);
+
+        // Move construct transfers ownership cleanly
+        voice_litert::MappedFile m2(std::move(m1));
+        assert(!m1 && m1.empty() && m1.data() == nullptr && m1.size() == 0u);
+        assert(static_cast<bool>(m2) && m2.data() == orig_ptr && m2.size() == orig_size);
+        m2.advise_dontneed();
+        assert(std::memcmp(m2.data(), mp_payload.data(), mp_payload.size()) == 0);
+
+        // Move assign into an already-live MappedFile releases the old mapping cleanly
+        voice_litert::MappedFile m3;
+        assert(voice_litert::map_regular_file_nofollow(ext_file, 1024u, &m3, &map_err));
+        assert(static_cast<bool>(m3));
+        m3 = std::move(m2);
+        assert(!m2 && m2.empty() && m2.data() == nullptr && m2.size() == 0u);
+        assert(static_cast<bool>(m3) && m3.data() == orig_ptr && m3.size() == orig_size);
+        assert(std::memcmp(m3.data(), mp_payload.data(), mp_payload.size()) == 0);
+
+        // Repeated reset() is idempotent
+        m3.reset();
+        assert(!m3 && m3.empty() && m3.data() == nullptr && m3.size() == 0u);
+        m3.reset();
+        assert(!m3 && m3.empty() && m3.data() == nullptr && m3.size() == 0u);
+    }
+
+    // LiteRtPerfStat immediate first emit, 250ms interval flush, reset, and subgraph sanitization.
+    {
+        assert(voice_litert::sanitize_subgraph_id("GraphA") == "grapha");
+        assert(voice_litert::sanitize_subgraph_id("bad sg=1") == "custom");
+        assert(voice_litert::sanitize_subgraph_id(std::string(33, 'a')) == "custom");
+        assert(std::string(voice_litert::delegate_name_for_target(voice_litert::TargetKind::Npu)) == "npu");
+        assert(std::string(voice_litert::delegate_name_for_target(voice_litert::TargetKind::Gpu)) == "gpu");
+        assert(std::string(voice_litert::delegate_name_for_target(voice_litert::TargetKind::Cpu)) == "cpu");
+        std::vector<std::string> emitted;
+        auto sink = [&](const char* line) { emitted.emplace_back(line); };
+        voice_litert::LiteRtPerfStat ls{};
+        // First step emits immediately (!emitted_once) with sanitized subgraph name.
+        voice_litert::record_litert_stat_step(ls, "GraphA", "npu", 1200u, 300u, 2000, sink);
+        assert(emitted.size() == 1u);
+        assert(emitted[0] ==
+               "ev=litert_stat t_ms=2000 sg=grapha delegate=npu calls=1 run_ms=1.20 bnd_ms=0.30");
+        // Within 250ms steps accumulate without emitting.
+        voice_litert::record_litert_stat_step(ls, "voxcpm2.locdit.b1", "npu", 800u, 200u, 2100, sink);
+        assert(emitted.size() == 1u);
+        // At >= 250ms elapsed, bucket flushes.
+        voice_litert::record_litert_stat_step(ls, "voxcpm2.locdit.b1", "npu", 1000u, 500u, 2250, sink);
+        assert(emitted.size() == 2u);
+        assert(emitted[1] ==
+               "ev=litert_stat t_ms=2250 sg=voxcpm2.locdit.b1 delegate=npu calls=2 run_ms=1.80 bnd_ms=0.70");
+        voice_litert::flush_litert_stat(ls, "voxcpm2.locdit.b1", "npu", 2300, sink);
+        assert(emitted.size() == 2u);
+        // Accumulate then reset (simulating disabled perf session): must NOT leak.
+        voice_litert::record_litert_stat_step(ls, "bad sg=1", "gpu", 500u, 250u, 2350, sink);
+        assert(emitted.size() == 2u);
+        voice_litert::reset_litert_stat(ls);
+        voice_litert::flush_litert_stat(ls, "bad sg=1", "gpu", 2400, sink);
+        assert(emitted.size() == 2u);
+        // Re-enabling starts fresh and emits immediately with sanitized sg.
+        voice_litert::record_litert_stat_step(ls, "bad sg=1", "gpu", 600u, 150u, 2450, sink);
+        assert(emitted.size() == 3u);
+        assert(emitted[2] ==
+               "ev=litert_stat t_ms=2450 sg=custom delegate=gpu calls=1 run_ms=0.60 bnd_ms=0.15");
+    }
+
+    // 8. Per-vendor Dispatch & CompilerPlugin isolation helpers
+    {
+        assert(std::string(voice_litert::kMtkDispatchLib) == "libLiteRtDispatch_MediaTek.so");
+        assert(std::string(voice_litert::kMtkCompilerPluginLib) == "libLiteRtCompilerPlugin_MediaTek.so");
+        assert(std::string(voice_litert::kGoogleTensorDispatchLib) == "libLiteRtDispatch_GoogleTensor.so");
+        assert(std::string(voice_litert::kGoogleTensorCompilerPluginLib) ==
+               "libLiteRtCompilerPlugin_google_tensor.so");
+
+        assert(std::string(voice_litert::vendor_slug(voice_litert::NpuVendor::MediaTek)) == "mtk");
+        assert(std::string(voice_litert::vendor_slug(voice_litert::NpuVendor::GoogleTensor)) ==
+               "google_tensor");
+        assert(std::string(voice_litert::vendor_slug(voice_litert::NpuVendor::None)).empty());
+        assert(voice_litert::vendor_dispatch_lib_name(voice_litert::NpuVendor::None) == nullptr);
+        assert(voice_litert::vendor_compiler_plugin_lib_name(voice_litert::NpuVendor::None) == nullptr);
+
+        assert(voice_litert::is_litert_vendor_plugin_filename("libLiteRtDispatch_MediaTek.so"));
+        assert(voice_litert::is_litert_vendor_plugin_filename("libLiteRtDispatch_GoogleTensor.so"));
+        assert(voice_litert::is_litert_vendor_plugin_filename("libLiteRtCompilerPlugin_MediaTek.so"));
+        assert(voice_litert::is_litert_vendor_plugin_filename("libLiteRtCompilerPlugin_google_tensor.so"));
+        assert(voice_litert::is_litert_vendor_plugin_filename("libLiteRtDispatch_Qualcomm.so"));
+        assert(!voice_litert::is_litert_vendor_plugin_filename("libLiteRt.so"));
+        assert(!voice_litert::is_litert_vendor_plugin_filename("libLiteRtClGlAccelerator.so"));
+        assert(!voice_litert::is_litert_vendor_plugin_filename("libLiteRtDispatch_MediaTek.txt"));
+        assert(!voice_litert::is_litert_vendor_plugin_filename("libLiteRtDispatch_"));
+        assert(!voice_litert::is_litert_vendor_plugin_filename(""));
+
+        // 8a. resolve_litert_vendor_dispatch_dir (sibling to litert_compile_cache, keyed by
+        //     canonical runtime_dir hash so distinct runtime dirs never collide)
+        const std::string gen_dir =
+            "/data/user/0/io.bellbird.tts/cache/accel/litert/gen_0123456789abcdef";
+        const std::string rdir_a = "/data/app/~~aaa/io.bellbird.tts/lib/arm64";
+        const std::string rdir_b = "/data/app/~~bbb/io.bellbird.tts/lib/arm64";
+        const std::string hash_a = voice_litert::sha256_bytes_hex(
+            reinterpret_cast<const uint8_t*>(rdir_a.data()), rdir_a.size()).substr(0, 16u);
+        const std::string hash_b = voice_litert::sha256_bytes_hex(
+            reinterpret_cast<const uint8_t*>(rdir_b.data()), rdir_b.size()).substr(0, 16u);
+        assert(hash_a != hash_b);
+        const std::string mtk_stage = voice_litert::resolve_litert_vendor_dispatch_dir(
+            gen_dir, "2.5.0_abcdef012345", voice_litert::NpuVendor::MediaTek, rdir_a);
+        const std::string mtk_stage_b = voice_litert::resolve_litert_vendor_dispatch_dir(
+            gen_dir, "2.5.0_abcdef012345", voice_litert::NpuVendor::MediaTek, rdir_b);
+        assert(mtk_stage ==
+               "/data/user/0/io.bellbird.tts/cache/litert_vendor_dispatch/2.5.0_abcdef012345_mtk_" +
+                   hash_a);
+        assert(mtk_stage_b ==
+               "/data/user/0/io.bellbird.tts/cache/litert_vendor_dispatch/2.5.0_abcdef012345_mtk_" +
+                   hash_b);
+        assert(mtk_stage != mtk_stage_b);
+        assert(mtk_stage.find("/accel/") == std::string::npos);
+        assert(mtk_stage.find("/litert_compile_cache/") == std::string::npos);
+        assert(voice_litert::resolve_litert_vendor_dispatch_dir(
+                   gen_dir + "/", "2.5.0_abcdef012345", voice_litert::NpuVendor::GoogleTensor, rdir_a) ==
+               "/data/user/0/io.bellbird.tts/cache/litert_vendor_dispatch/2.5.0_abcdef012345_google_tensor_" +
+                   hash_a);
+        assert(voice_litert::resolve_litert_vendor_dispatch_dir(
+                   gen_dir, "2.5.0_abcdef012345", voice_litert::NpuVendor::None, rdir_a).empty());
+        assert(voice_litert::resolve_litert_vendor_dispatch_dir(
+                   gen_dir, "2.5.0_abcdef012345", voice_litert::NpuVendor::MediaTek, "").empty());
+        assert(voice_litert::resolve_litert_vendor_dispatch_dir(
+                   gen_dir, "2.5.0_abcdef012345", voice_litert::NpuVendor::MediaTek, "relative/path").empty());
+        assert(voice_litert::resolve_litert_vendor_dispatch_dir(
+                   gen_dir, "", voice_litert::NpuVendor::MediaTek, rdir_a).empty());
+        assert(voice_litert::resolve_litert_vendor_dispatch_dir(
+                   gen_dir, "../evil", voice_litert::NpuVendor::MediaTek, rdir_a).empty());
+        assert(voice_litert::resolve_litert_vendor_dispatch_dir(
+                   "/some/bundle/dir", "2.5.0_abcdef012345", voice_litert::NpuVendor::MediaTek, rdir_a).empty());
+        assert(voice_litert::resolve_litert_vendor_dispatch_dir(
+                   "/data/user/0/io.bellbird.tts/cache/not_accel/litert/gen_0123456789abcdef",
+                   "2.5.0_abcdef012345", voice_litert::NpuVendor::MediaTek, rdir_a).empty());
+        assert(voice_litert::resolve_litert_vendor_dispatch_dir(
+                   "/data/user/0/io.bellbird.tts/cache/accel/litert/gen_nothex",
+                   "2.5.0_abcdef012345", voice_litert::NpuVendor::MediaTek, rdir_a).empty());
+
+        const std::string iso_root_raw = voice_qnn::join_path_simple(tmp, "vendor_dispatch");
+        std::filesystem::remove_all(iso_root_raw);
+        assert(::mkdir(iso_root_raw.c_str(), 0700) == 0);
+        const std::string iso_root = std::filesystem::canonical(iso_root_raw).string();
+
+        // 8b. inspect_runtime_dir_vendor_conflict
+        const std::string rdir_mtk_only = voice_qnn::join_path_simple(iso_root, "rt_mtk_only");
+        assert(::mkdir(rdir_mtk_only.c_str(), 0700) == 0);
+        write_file(voice_qnn::join_path_simple(rdir_mtk_only, "libLiteRt.so"), "core");
+        write_file(voice_qnn::join_path_simple(rdir_mtk_only, "libLiteRtClGlAccelerator.so"), "gpu");
+        write_file(voice_qnn::join_path_simple(rdir_mtk_only, voice_litert::kMtkDispatchLib), "mtk-d");
+        write_file(voice_qnn::join_path_simple(rdir_mtk_only, voice_litert::kMtkCompilerPluginLib), "mtk-c");
+
+        bool has_conflict = true;
+        std::string iso_err;
+        assert(!voice_litert::inspect_runtime_dir_vendor_conflict(
+            voice_qnn::join_path_simple(iso_root, "missing_rt"),
+            voice_litert::NpuVendor::MediaTek, &has_conflict, &iso_err));
+        assert(!voice_litert::inspect_runtime_dir_vendor_conflict(
+            rdir_mtk_only, voice_litert::NpuVendor::None, &has_conflict, &iso_err));
+        assert(voice_litert::inspect_runtime_dir_vendor_conflict(
+            rdir_mtk_only, voice_litert::NpuVendor::MediaTek, &has_conflict, &iso_err));
+        assert(!has_conflict);
+        assert(voice_litert::inspect_runtime_dir_vendor_conflict(
+            rdir_mtk_only, voice_litert::NpuVendor::GoogleTensor, &has_conflict, &iso_err));
+        assert(has_conflict);
+
+        // Dual MTK + GoogleTensor runtime dir
+        const std::string rdir_dual = voice_qnn::join_path_simple(iso_root, "rt_dual");
+        assert(::mkdir(rdir_dual.c_str(), 0700) == 0);
+        write_file(voice_qnn::join_path_simple(rdir_dual, "libLiteRt.so"), "core");
+        write_file(voice_qnn::join_path_simple(rdir_dual, voice_litert::kMtkDispatchLib), "mtk-d");
+        write_file(voice_qnn::join_path_simple(rdir_dual, voice_litert::kMtkCompilerPluginLib), "mtk-c");
+        write_file(voice_qnn::join_path_simple(rdir_dual, voice_litert::kGoogleTensorDispatchLib), "gt-d");
+        write_file(voice_qnn::join_path_simple(rdir_dual, voice_litert::kGoogleTensorCompilerPluginLib), "gt-c");
+
+        assert(voice_litert::inspect_runtime_dir_vendor_conflict(
+            rdir_dual, voice_litert::NpuVendor::MediaTek, &has_conflict, &iso_err));
+        assert(has_conflict);
+        assert(voice_litert::inspect_runtime_dir_vendor_conflict(
+            rdir_dual, voice_litert::NpuVendor::GoogleTensor, &has_conflict, &iso_err));
+        assert(has_conflict);
+        assert(!voice_litert::inspect_runtime_dir_vendor_conflict(
+            rdir_dual, voice_litert::NpuVendor::None, &has_conflict, &iso_err));
+
+        // Unknown third dispatch lib triggers conflict
+        const std::string rdir_third = voice_qnn::join_path_simple(iso_root, "rt_third");
+        assert(::mkdir(rdir_third.c_str(), 0700) == 0);
+        write_file(voice_qnn::join_path_simple(rdir_third, voice_litert::kMtkDispatchLib), "mtk-d");
+        write_file(voice_qnn::join_path_simple(rdir_third, "libLiteRtDispatch_Other.so"), "other-d");
+        assert(voice_litert::inspect_runtime_dir_vendor_conflict(
+            rdir_third, voice_litert::NpuVendor::MediaTek, &has_conflict, &iso_err));
+        assert(has_conflict);
+
+        // Single-vendor runtime_dir containing a subdirectory with another vendor's dispatch lib
+        const std::string rdir_subdir = voice_qnn::join_path_simple(iso_root, "rt_subdir");
+        assert(::mkdir(rdir_subdir.c_str(), 0700) == 0);
+        write_file(voice_qnn::join_path_simple(rdir_subdir, voice_litert::kMtkDispatchLib), "mtk-d");
+        const std::string hidden_sub = voice_qnn::join_path_simple(rdir_subdir, "nested");
+        assert(::mkdir(hidden_sub.c_str(), 0700) == 0);
+        write_file(voice_qnn::join_path_simple(hidden_sub, voice_litert::kGoogleTensorDispatchLib), "gt-d");
+        assert(voice_litert::inspect_runtime_dir_vendor_conflict(
+            rdir_subdir, voice_litert::NpuVendor::MediaTek, &has_conflict, &iso_err));
+        assert(has_conflict);
+
+        // Single-vendor runtime_dir containing a directory symlink -> conflict
+        const std::string rdir_dirsym = voice_qnn::join_path_simple(iso_root, "rt_dirsym");
+        assert(::mkdir(rdir_dirsym.c_str(), 0700) == 0);
+        write_file(voice_qnn::join_path_simple(rdir_dirsym, voice_litert::kMtkDispatchLib), "mtk-d");
+        const std::string ext_dir = voice_qnn::join_path_simple(iso_root, "ext_dir");
+        assert(::mkdir(ext_dir.c_str(), 0700) == 0);
+        assert(::symlink(ext_dir.c_str(),
+                         voice_qnn::join_path_simple(rdir_dirsym, "dir_link").c_str()) == 0);
+        assert(voice_litert::inspect_runtime_dir_vendor_conflict(
+            rdir_dirsym, voice_litert::NpuVendor::MediaTek, &has_conflict, &iso_err));
+        assert(has_conflict);
+
+        // Single-vendor runtime_dir containing a self-referential symlink loop -> conflict
+        const std::string rdir_loop = voice_qnn::join_path_simple(iso_root, "rt_loop");
+        assert(::mkdir(rdir_loop.c_str(), 0700) == 0);
+        write_file(voice_qnn::join_path_simple(rdir_loop, voice_litert::kMtkDispatchLib), "mtk-d");
+        const std::string loop_link = voice_qnn::join_path_simple(rdir_loop, "self_loop");
+        assert(::symlink(loop_link.c_str(), loop_link.c_str()) == 0);
+        assert(voice_litert::inspect_runtime_dir_vendor_conflict(
+            rdir_loop, voice_litert::NpuVendor::MediaTek, &has_conflict, &iso_err));
+        assert(has_conflict);
+
+        // 8c. reconcile_vendor_library_dir
+        const std::string rdir_dual_link = voice_qnn::join_path_simple(iso_root, "rt_dual_link");
+        assert(::symlink(rdir_dual.c_str(), rdir_dual_link.c_str()) == 0);
+        const std::string real_rdir_dual = std::filesystem::canonical(rdir_dual).string();
+        const std::string staging_parent = voice_qnn::join_path_simple(iso_root, "litert_vendor_dispatch");
+        const std::string staging_mtk = voice_qnn::join_path_simple(staging_parent, "2.5.0_mtk");
+
+        assert(voice_litert::reconcile_vendor_library_dir(
+            rdir_dual_link, staging_mtk, voice_litert::NpuVendor::MediaTek, &iso_err));
+        struct stat st_parent {};
+        struct stat st_stage {};
+        assert(::lstat(staging_parent.c_str(), &st_parent) == 0 && S_ISDIR(st_parent.st_mode));
+        assert(::lstat(staging_mtk.c_str(), &st_stage) == 0 && S_ISDIR(st_stage.st_mode));
+
+        auto read_link_eq = [](const std::string& p, const std::string& expected_target) {
+            struct stat st {};
+            assert(::lstat(p.c_str(), &st) == 0 && S_ISLNK(st.st_mode));
+            std::string actual(std::max<size_t>(static_cast<size_t>(st.st_size) + 2u, 256u), '\0');
+            const ssize_t n = ::readlink(p.c_str(), actual.data(), actual.size());
+            assert(n >= 0 && static_cast<size_t>(n) < actual.size());
+            actual.resize(static_cast<size_t>(n));
+            assert(actual == expected_target);
+        };
+        auto assert_no_tmp_or_old_residue = [](const std::string& parent_dir) {
+            for (const auto& ent : std::filesystem::directory_iterator(parent_dir)) {
+                const std::string name = ent.path().filename().string();
+                assert(name.compare(0, 5, ".tmp_") != 0);
+                assert(name.compare(0, 5, ".old_") != 0);
+            }
+        };
+        const std::string staged_mtk_d =
+            voice_qnn::join_path_simple(staging_mtk, voice_litert::kMtkDispatchLib);
+        const std::string staged_mtk_c =
+            voice_qnn::join_path_simple(staging_mtk, voice_litert::kMtkCompilerPluginLib);
+        read_link_eq(staged_mtk_d, voice_qnn::join_path_simple(real_rdir_dual, voice_litert::kMtkDispatchLib));
+        read_link_eq(staged_mtk_c, voice_qnn::join_path_simple(real_rdir_dual, voice_litert::kMtkCompilerPluginLib));
+        assert(::lstat(voice_qnn::join_path_simple(staging_mtk, voice_litert::kGoogleTensorDispatchLib).c_str(), &st_stage) != 0);
+        assert_no_tmp_or_old_residue(staging_parent);
+
+        // Idempotent re-run hits fast path and preserves both directory and symlink inodes
+        struct stat st_dir_before {};
+        struct stat st_before {};
+        assert(::lstat(staging_mtk.c_str(), &st_dir_before) == 0);
+        assert(::lstat(staged_mtk_d.c_str(), &st_before) == 0);
+        assert(voice_litert::reconcile_vendor_library_dir(
+            rdir_dual, staging_mtk, voice_litert::NpuVendor::MediaTek, &iso_err));
+        struct stat st_dir_after {};
+        struct stat st_after {};
+        assert(::lstat(staging_mtk.c_str(), &st_dir_after) == 0);
+        assert(::lstat(staged_mtk_d.c_str(), &st_after) == 0);
+        assert(st_dir_before.st_ino == st_dir_after.st_ino);
+        assert(st_before.st_ino == st_after.st_ino);
+        assert_no_tmp_or_old_residue(staging_parent);
+
+        // Purges stale opposite-vendor symlink, unexpected regular file, and fixes mismatched symlink
+        const std::string stale_gt =
+            voice_qnn::join_path_simple(staging_mtk, voice_litert::kGoogleTensorDispatchLib);
+        assert(::symlink("/nonexistent/wrong.so", stale_gt.c_str()) == 0);
+        const std::string stale_reg = voice_qnn::join_path_simple(staging_mtk, "unexpected.so");
+        write_file(stale_reg, "stale");
+        assert(::unlink(staged_mtk_d.c_str()) == 0);
+        assert(::symlink("/nonexistent/other.so", staged_mtk_d.c_str()) == 0);
+
+        assert(voice_litert::reconcile_vendor_library_dir(
+            rdir_dual, staging_mtk, voice_litert::NpuVendor::MediaTek, &iso_err));
+        assert(::lstat(stale_gt.c_str(), &st_stage) != 0);
+        assert(::lstat(stale_reg.c_str(), &st_stage) != 0);
+        read_link_eq(staged_mtk_d, voice_qnn::join_path_simple(real_rdir_dual, voice_litert::kMtkDispatchLib));
+        read_link_eq(staged_mtk_c, voice_qnn::join_path_simple(real_rdir_dual, voice_litert::kMtkCompilerPluginLib));
+        assert_no_tmp_or_old_residue(staging_parent);
+
+        // Optional compiler plugin removed from runtime_dir -> stale compiler symlink purged
+        const std::string rdir_mtk_no_compiler = voice_qnn::join_path_simple(iso_root, "rt_mtk_nc");
+        assert(::mkdir(rdir_mtk_no_compiler.c_str(), 0700) == 0);
+        write_file(voice_qnn::join_path_simple(rdir_mtk_no_compiler, voice_litert::kMtkDispatchLib), "mtk-d");
+        const std::string real_rdir_nc = std::filesystem::canonical(rdir_mtk_no_compiler).string();
+        assert(voice_litert::reconcile_vendor_library_dir(
+            rdir_mtk_no_compiler, staging_mtk, voice_litert::NpuVendor::MediaTek, &iso_err));
+        read_link_eq(staged_mtk_d, voice_qnn::join_path_simple(real_rdir_nc, voice_litert::kMtkDispatchLib));
+        assert(::lstat(staged_mtk_c.c_str(), &st_stage) != 0);
+        assert_no_tmp_or_old_residue(staging_parent);
+
+        // Fails closed on unexpected subdirectory inside staging_dir (original untouched, zero residue)
+        const std::string bad_subdir = voice_qnn::join_path_simple(staging_mtk, "nested");
+        assert(::mkdir(bad_subdir.c_str(), 0700) == 0);
+        assert(!voice_litert::reconcile_vendor_library_dir(
+            rdir_dual, staging_mtk, voice_litert::NpuVendor::MediaTek, &iso_err));
+        assert(::lstat(bad_subdir.c_str(), &st_stage) == 0 && S_ISDIR(st_stage.st_mode));
+        assert_no_tmp_or_old_residue(staging_parent);
+        assert(::rmdir(bad_subdir.c_str()) == 0);
+
+        // Fails closed on symlinked staging dir (original symlink untouched, zero residue)
+        const std::string sym_target = voice_qnn::join_path_simple(iso_root, "sym_target_dir");
+        assert(::mkdir(sym_target.c_str(), 0700) == 0);
+        const std::string sym_stage = voice_qnn::join_path_simple(staging_parent, "sym_stage");
+        assert(::symlink(sym_target.c_str(), sym_stage.c_str()) == 0);
+        assert(!voice_litert::reconcile_vendor_library_dir(
+            rdir_dual, sym_stage, voice_litert::NpuVendor::MediaTek, &iso_err));
+        read_link_eq(sym_stage, sym_target);
+        assert_no_tmp_or_old_residue(staging_parent);
+
+        // Fails closed on symlinked parent dir
+        const std::string sym_parent = voice_qnn::join_path_simple(iso_root, "sym_parent");
+        assert(::symlink(sym_target.c_str(), sym_parent.c_str()) == 0);
+        assert(!voice_litert::reconcile_vendor_library_dir(
+            rdir_dual,
+            voice_qnn::join_path_simple(sym_parent, "2.5.0_mtk"),
+            voice_litert::NpuVendor::MediaTek,
+            &iso_err));
+
+        // Fails closed when required dispatch lib is missing or active_vendor is None (zero residue)
+        const std::string rdir_empty = voice_qnn::join_path_simple(iso_root, "rt_empty");
+        assert(::mkdir(rdir_empty.c_str(), 0700) == 0);
+        assert(!voice_litert::reconcile_vendor_library_dir(
+            rdir_empty, staging_mtk, voice_litert::NpuVendor::MediaTek, &iso_err));
+        assert(!voice_litert::reconcile_vendor_library_dir(
+            rdir_dual, staging_mtk, voice_litert::NpuVendor::None, &iso_err));
+        assert_no_tmp_or_old_residue(staging_parent);
+
+        // 8d. Dual-process (fork) concurrent cold-start creation & stale repair
+        auto run_dual_proc_reconcile = [&](const std::string& target_staging,
+                                           const std::string& target_rdir) {
+            int gate[2] = {-1, -1};
+            assert(::pipe(gate) == 0);
+            std::cout.flush();
+            std::cerr.flush();
+            const pid_t pid = ::fork();
+            assert(pid >= 0);
+            if (pid == 0) {
+                ::close(gate[1]);
+                char b = 0;
+                const ssize_t r = ::read(gate[0], &b, 1);
+                ::close(gate[0]);
+                if (r != 1) _exit(2);
+                std::string child_err;
+                const bool ok = voice_litert::reconcile_vendor_library_dir(
+                    target_rdir, target_staging, voice_litert::NpuVendor::MediaTek, &child_err);
+                _exit(ok ? 0 : 1);
+            }
+            ::close(gate[0]);
+            const char go = 'g';
+            assert(::write(gate[1], &go, 1) == 1);
+            ::close(gate[1]);
+            std::string parent_err;
+            const bool parent_ok = voice_litert::reconcile_vendor_library_dir(
+                target_rdir, target_staging, voice_litert::NpuVendor::MediaTek, &parent_err);
+            int status = 0;
+            assert(::waitpid(pid, &status, 0) == pid);
+            assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+            assert(parent_ok);
+        };
+
+        const std::string race_cold_stage =
+            voice_qnn::join_path_simple(staging_parent, "2.5.0_mtk_race_cold");
+        run_dual_proc_reconcile(race_cold_stage, rdir_dual);
+        read_link_eq(
+            voice_qnn::join_path_simple(race_cold_stage, voice_litert::kMtkDispatchLib),
+            voice_qnn::join_path_simple(real_rdir_dual, voice_litert::kMtkDispatchLib));
+        read_link_eq(
+            voice_qnn::join_path_simple(race_cold_stage, voice_litert::kMtkCompilerPluginLib),
+            voice_qnn::join_path_simple(real_rdir_dual, voice_litert::kMtkCompilerPluginLib));
+        assert_no_tmp_or_old_residue(staging_parent);
+
+        // Concurrent repair of a stale/mismatched staging directory
+        const std::string race_stale_stage =
+            voice_qnn::join_path_simple(staging_parent, "2.5.0_mtk_race_stale");
+        assert(::mkdir(race_stale_stage.c_str(), 0700) == 0);
+        assert(::symlink("/nonexistent/stale.so",
+                         voice_qnn::join_path_simple(race_stale_stage, voice_litert::kMtkDispatchLib).c_str()) == 0);
+        assert(::symlink("/nonexistent/gt.so",
+                         voice_qnn::join_path_simple(race_stale_stage, voice_litert::kGoogleTensorDispatchLib).c_str()) == 0);
+        write_file(voice_qnn::join_path_simple(race_stale_stage, "junk.so"), "junk");
+        run_dual_proc_reconcile(race_stale_stage, rdir_dual);
+        read_link_eq(
+            voice_qnn::join_path_simple(race_stale_stage, voice_litert::kMtkDispatchLib),
+            voice_qnn::join_path_simple(real_rdir_dual, voice_litert::kMtkDispatchLib));
+        read_link_eq(
+            voice_qnn::join_path_simple(race_stale_stage, voice_litert::kMtkCompilerPluginLib),
+            voice_qnn::join_path_simple(real_rdir_dual, voice_litert::kMtkCompilerPluginLib));
+        assert(::lstat(voice_qnn::join_path_simple(race_stale_stage, voice_litert::kGoogleTensorDispatchLib).c_str(), &st_stage) != 0);
+        assert(::lstat(voice_qnn::join_path_simple(race_stale_stage, "junk.so").c_str(), &st_stage) != 0);
+        assert_no_tmp_or_old_residue(staging_parent);
+
+        // 8e. Fault-injection tests exercising exact production paths (zero dead wrappers)
+        auto child_reconcile_ok = [](const std::string& target_staging,
+                                     const std::string& target_rdir) {
+            std::cout.flush();
+            std::cerr.flush();
+            const pid_t pid = ::fork();
+            assert(pid >= 0);
+            if (pid == 0) {
+                std::string child_err;
+                const bool ok = voice_litert::reconcile_vendor_library_dir(
+                    target_rdir, target_staging, voice_litert::NpuVendor::MediaTek, &child_err);
+                _exit(ok ? 0 : 1);
+            }
+            int status = 0;
+            assert(::waitpid(pid, &status, 0) == pid);
+            assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        };
+
+        // (a) Post-first-symlink failure: fails cleanly, zero .tmp_ residue, original untouched,
+        //     lock released so a second process immediately succeeds.
+        const std::string fi_symlink_stage =
+            voice_qnn::join_path_simple(staging_parent, "2.5.0_mtk_fi_symlink");
+        assert(::mkdir(fi_symlink_stage.c_str(), 0700) == 0);
+        assert(::symlink("/nonexistent/orig_sym.so",
+                         voice_qnn::join_path_simple(fi_symlink_stage, voice_litert::kMtkDispatchLib).c_str()) == 0);
+        write_file(voice_qnn::join_path_simple(fi_symlink_stage, "keep_me.so"), "orig");
+
+        g_fault.reset();
+        g_fault.fail_symlink_on = 2;
+        g_fault.symlink_errno = ENOSPC;
+        assert(!voice_litert::detail::reconcile_vendor_library_dir_with_ops(
+            rdir_dual, fi_symlink_stage, voice_litert::NpuVendor::MediaTek, fault_ops(), &iso_err));
+        assert(g_fault.symlink_calls == 2);
+        assert_no_tmp_or_old_residue(staging_parent);
+        read_link_eq(
+            voice_qnn::join_path_simple(fi_symlink_stage, voice_litert::kMtkDispatchLib),
+            "/nonexistent/orig_sym.so");
+        assert(read_file_text(voice_qnn::join_path_simple(fi_symlink_stage, "keep_me.so")) == "orig");
+
+        child_reconcile_ok(fi_symlink_stage, rdir_dual);
+        read_link_eq(
+            voice_qnn::join_path_simple(fi_symlink_stage, voice_litert::kMtkDispatchLib),
+            voice_qnn::join_path_simple(real_rdir_dual, voice_litert::kMtkDispatchLib));
+        read_link_eq(
+            voice_qnn::join_path_simple(fi_symlink_stage, voice_litert::kMtkCompilerPluginLib),
+            voice_qnn::join_path_simple(real_rdir_dual, voice_litert::kMtkCompilerPluginLib));
+        assert(::lstat(voice_qnn::join_path_simple(fi_symlink_stage, "keep_me.so").c_str(), &st_stage) != 0);
+        assert_no_tmp_or_old_residue(staging_parent);
+
+        // (b) Exchange unsupported (ENOSYS): fails closed without touching existing leaf_name,
+        //     zero .tmp_/.old_ residue, lock released, forked child retries and repairs cleanly.
+        const std::string fi_enosys_stage =
+            voice_qnn::join_path_simple(staging_parent, "2.5.0_mtk_fi_enosys");
+        assert(::mkdir(fi_enosys_stage.c_str(), 0700) == 0);
+        assert(::symlink("/nonexistent/orig_rb.so",
+                         voice_qnn::join_path_simple(fi_enosys_stage, voice_litert::kMtkDispatchLib).c_str()) == 0);
+        write_file(voice_qnn::join_path_simple(fi_enosys_stage, "keep_rb.so"), "orig_rb");
+
+        g_fault.reset();
+        g_fault.force_exchange_enosys = true;
+        assert(!voice_litert::detail::reconcile_vendor_library_dir_with_ops(
+            rdir_dual, fi_enosys_stage, voice_litert::NpuVendor::MediaTek, fault_ops(), &iso_err));
+        assert(g_fault.exchange_calls == 1);
+        assert(g_fault.rename_calls == 0);
+        assert_no_tmp_or_old_residue(staging_parent);
+        read_link_eq(
+            voice_qnn::join_path_simple(fi_enosys_stage, voice_litert::kMtkDispatchLib),
+            "/nonexistent/orig_rb.so");
+        assert(read_file_text(voice_qnn::join_path_simple(fi_enosys_stage, "keep_rb.so")) == "orig_rb");
+
+        child_reconcile_ok(fi_enosys_stage, rdir_dual);
+        read_link_eq(
+            voice_qnn::join_path_simple(fi_enosys_stage, voice_litert::kMtkDispatchLib),
+            voice_qnn::join_path_simple(real_rdir_dual, voice_litert::kMtkDispatchLib));
+        read_link_eq(
+            voice_qnn::join_path_simple(fi_enosys_stage, voice_litert::kMtkCompilerPluginLib),
+            voice_qnn::join_path_simple(real_rdir_dual, voice_litert::kMtkCompilerPluginLib));
+        assert(::lstat(voice_qnn::join_path_simple(fi_enosys_stage, "keep_rb.so").c_str(), &st_stage) != 0);
+        assert_no_tmp_or_old_residue(staging_parent);
+
+#if defined(__linux__) && defined(SYS_renameat2)
+        // (c) Atomic RENAME_EXCHANGE success path on Linux (single syscall, no fallback renameat)
+        const std::string fi_exchange_stage =
+            voice_qnn::join_path_simple(staging_parent, "2.5.0_mtk_fi_exchange");
+        assert(::mkdir(fi_exchange_stage.c_str(), 0700) == 0);
+        assert(::symlink("/nonexistent/stale_ex.so",
+                         voice_qnn::join_path_simple(fi_exchange_stage, voice_litert::kMtkDispatchLib).c_str()) == 0);
+        write_file(voice_qnn::join_path_simple(fi_exchange_stage, "junk_ex.so"), "junk");
+
+        g_fault.reset();
+        assert(voice_litert::detail::reconcile_vendor_library_dir_with_ops(
+            rdir_dual, fi_exchange_stage, voice_litert::NpuVendor::MediaTek, fault_ops(), &iso_err));
+        assert(g_fault.exchange_calls == 1);
+        assert(g_fault.rename_calls == 0);
+        read_link_eq(
+            voice_qnn::join_path_simple(fi_exchange_stage, voice_litert::kMtkDispatchLib),
+            voice_qnn::join_path_simple(real_rdir_dual, voice_litert::kMtkDispatchLib));
+        read_link_eq(
+            voice_qnn::join_path_simple(fi_exchange_stage, voice_litert::kMtkCompilerPluginLib),
+            voice_qnn::join_path_simple(real_rdir_dual, voice_litert::kMtkCompilerPluginLib));
+        assert(::lstat(voice_qnn::join_path_simple(fi_exchange_stage, "junk_ex.so").c_str(), &st_stage) != 0);
+        assert_no_tmp_or_old_residue(staging_parent);
+#endif
+
+        std::filesystem::remove_all(iso_root);
+    }
+
+    ::unlink(ext_file.c_str());
+    std::filesystem::remove_all(tmp);
+
+    std::cout << "[ok] test_litert_plugin passed all assertions." << std::endl;
+    return 0;
+}

@@ -20,6 +20,12 @@
 
 #include "companion_downlink.h"
 #include "companion_watch.h"
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+#if defined(CONFIG_COMPANION_SLATE_BLE_CARDS) && CONFIG_COMPANION_SLATE_BLE_CARDS
+#include "slate_ble_transport.h"
+#endif
 
 static const char *TAG = "companion_down";
 
@@ -27,6 +33,9 @@ static SemaphoreHandle_t s_lock;
 static cp_rx_assembler_t s_assembler;
 static cp_down_rx_state_t s_rx;
 static cp_watch_status_t s_status;
+#if defined(CONFIG_COMPANION_SLATE_BLE_CARDS) && CONFIG_COMPANION_SLATE_BLE_CARDS
+static slate_runtime_t s_slate_rt;
+#endif
 
 /* ---- Hardware abstraction: current screen state (stub display) ---- */
 static cp_phone_state_t s_screen_state;
@@ -119,6 +128,9 @@ void companion_downlink_init(void)
     }
     cp_rx_assembler_init(&s_assembler);
     cp_down_rx_init(&s_rx);
+#if defined(CONFIG_COMPANION_SLATE_BLE_CARDS) && CONFIG_COMPANION_SLATE_BLE_CARDS
+    slate_runtime_init(&s_slate_rt);
+#endif
     clear_screen_locked();
 }
 
@@ -127,6 +139,9 @@ void companion_downlink_reset(void)
     if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
     cp_rx_assembler_reset(&s_assembler);
     cp_down_rx_reset(&s_rx);
+#if defined(CONFIG_COMPANION_SLATE_BLE_CARDS) && CONFIG_COMPANION_SLATE_BLE_CARDS
+    slate_runtime_reset(&s_slate_rt);
+#endif
     /* The watch keeps nothing beyond the current screen; a reset clears it. */
     clear_screen_locked();
     if (s_lock != NULL) xSemaphoreGive(s_lock);
@@ -153,6 +168,16 @@ bool companion_downlink_on_write(const uint8_t *packet, size_t len, bool link_se
         xSemaphoreGive(s_lock);
         return false;
     }
+#if defined(CONFIG_COMPANION_SLATE_BLE_CARDS) && CONFIG_COMPANION_SLATE_BLE_CARDS
+    if (packet != NULL && len >= SLATE_BLE_HEADER_BYTES && packet[0] == SLATE_BLE_FRAME_MAGIC) {
+        slate_ble_status_t ss = slate_ble_on_downlink(&s_slate_rt, packet, len, link_secured);
+        xSemaphoreGive(s_lock);
+        if (ss != SLATE_BLE_OK && ss != SLATE_BLE_INCOMPLETE) {
+            ESP_LOGD(TAG, "slate card message dropped (status %d)", (int)ss);
+        }
+        return true;
+    }
+#endif
     bool done = false;
     cp_down_status_t ds = CP_DOWN_OK;
     cp_down_decision_t d = cp_down_on_write(&s_assembler, &s_rx, &s_status, &s_sink, packet, len, dev,

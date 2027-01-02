@@ -7,6 +7,73 @@ config COMPANION_BOARD_LAB
         Enable a fixed synthetic status display and touch TAP target.
         No dynamic UI, raw text display, wake word or automatic bond clear.
 
+config COMPANION_GADGETBRIDGE_BLE
+    bool "Encrypted Gadgetbridge BLE handlers (zero-cloud)"
+    default y
+    help
+        Enable notification, call, media, and RTC time-sync handlers gated strictly
+        on bonded and encrypted BLE links. Weather/Open-Meteo is excluded.
+
+config COMPANION_AMOLED_DIM_CLOCK
+    bool "AMOLED dim-clock and tap/button/wrist wake"
+    default y
+    help
+        Enable AMOLED active/dim-clock/sleep power FSM and QMI8658 wrist-raise wake
+        for Waveshare ESP32-S3-Touch-AMOLED-2.06.
+
+config COMPANION_BUZZLINK_AUDIO
+    bool "Encrypted BuzzLink sync & 2.06 ES7210/Opus audio pipeline"
+    default y
+    help
+        Enable ES7210/ES8311 capture lifecycle, fixed-point Opus encoding via
+        Apache-2.0 esphome/micro-opus, and BuzzLink v1 framing gated on encrypted BLE.
+
+config COMPANION_WEBRTC_LIVE_PEER
+    bool "Optional WebRTC/Opus live peer transport (Wi-Fi/IP opt-in)"
+    default n
+    help
+        Enable the bounded portable C11 WebRTC/Opus offerer transport adapted from
+        openai/openai-live-esp32 (Apache-2.0), wired to Waveshare 2.06 audio via
+        buzzlink_audio and esphome/micro-opus (no espressif/esp_audio_codec).
+        Disabled by default to preserve the BLE-only watch radio boundary.
+
+config COMPANION_WEBRTC_ICE_TRACE
+    bool "Log ICE consent diagnostics (no secrets/IPs)"
+    depends on COMPANION_WEBRTC_LIVE_PEER
+    default n
+    help
+        Log ICE/STUN consent validation flags and RTT metrics without logging
+        credentials, transaction IDs, or IP addresses.
+
+config COMPANION_SLATE_BLE_CARDS
+    bool "Declarative Slate JSON-to-LVGL cards over encrypted BLE 7b6a0003"
+    default y
+    help
+        Enable transport-agnostic declarative Slate card config/state/layout
+        fed over the encrypted BLE downlink (7b6a0003, frame magic 0xC2).
+
+config COMPANION_SLATE_WIFI_DIRECT
+    bool "Optional Slate Wi-Fi HTTP/WS direct provider (opt-in)"
+    default n
+    help
+        Enable optional HTTP/WebSocket direct state injection for Slate cards.
+        Disabled by default to preserve the BLE-only watch radio boundary.
+
+config COMPANION_VOICE_DIAL
+    bool "IMA ADPCM 0xA1 BLE mic codec & 410x502 radial voice/macro dial"
+    default y
+    help
+        Enable the portable C11 160-sample/86-byte IMA ADPCM codec, zero-malloc
+        PCM ring buffer, and 410x502 radial touch macro dial adapted from
+        yuheng-66/esp32-voice-dial (MIT), gated strictly on encrypted BLE links.
+
+config COMPANION_DESKBOT_FACE
+    bool "Animated 410x502 companion eye/face engine (zero-cloud)"
+    default y
+    help
+        Enable the portable C11 8-pose companion eye/face morphing, cubic blink,
+        spherical lens projection, and QMI8658 IMU tilt float engine adapted from
+        summer-exe/deskbot (Apache-2.0) for Waveshare 2.06 (410x502).
 
 choice COMPANION_WAKE_WORD_BACKEND
     prompt "Wake-word backend"

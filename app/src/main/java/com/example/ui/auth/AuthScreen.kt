@@ -62,7 +62,8 @@ import com.example.R
 fun AuthScreen(
     onAuthSuccess: () -> Unit,
     onOpenOfflineGrim: () -> Unit = {},
-    onOpenOfflineJournal: () -> Unit = {}
+    onOpenOfflineJournal: () -> Unit = {},
+    onOpenOfflineRoadmapLab: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -245,6 +246,12 @@ fun AuthScreen(
                 modifier = Modifier.fillMaxWidth().testTag("open_offline_journal")
             ) {
                 Text("Open offline journal")
+            }
+            OutlinedButton(
+                onClick = onOpenOfflineRoadmapLab,
+                modifier = Modifier.fillMaxWidth().testTag("open_offline_roadmap_lab")
+            ) {
+                Text("Open NPU, Portrait & Guardrails Lab")
             }
 
             errorMessage?.let { msg ->

@@ -30,4 +30,6 @@ rc=$?
 set -e
 [[ $rc == 1 ]] || { echo "preview-stdin should reject exactly the invalid line (rc=$rc)" >&2; exit 1; }
 python3 "$here/verify_screenshots.py" "$out"
-echo "watch HUD simulator tests: OK"
+"$build/virtual_watch_sim" --export-dir "$out"
+python3 "$here/bmp_to_png.py" "$out"
+echo "watch HUD + virtual watch simulator tests: OK"
