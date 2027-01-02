@@ -1,5 +1,7 @@
 package com.example.data.genkit
 
+import com.example.util.CloudRuntime
+import com.example.util.LocalVaultProfile
 import android.content.Context
 import com.example.BuildConfig
 import com.example.data.database.JournalEntry
@@ -169,6 +171,10 @@ class FirebaseGenkitService(private val context: Context) {
     }
 
     private suspend fun callGeminiApi(modelName: String, jsonPayload: JSONObject): String {
+        // Local Vault Profile: never send journal/persona data to cloud AI.
+        if (LocalVaultProfile.isCloudBlocked(context)) {
+            return "{\"error\": \"API key not found\"}"
+        }
         val apiKey = getApiKey()
         if (apiKey.isBlank()) {
             return "{\"error\": \"API key not found\"}"
@@ -180,7 +186,7 @@ class FirebaseGenkitService(private val context: Context) {
         val request = Request.Builder().url(url).post(requestBody).build()
 
         return try {
-            client.newCall(request).execute().use { response ->
+            client.newCall(request).also { CloudRuntime.trackAiCall(it) }.execute().use { response ->
                 val bodyStr = response.body?.string() ?: ""
                 if (!response.isSuccessful) {
                     return "{}"

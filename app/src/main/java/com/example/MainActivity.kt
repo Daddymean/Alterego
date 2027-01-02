@@ -73,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider
+import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -109,46 +110,110 @@ import com.example.ui.screens.SettingsVaultScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.util.configureAppCheck
 import com.google.firebase.Firebase
+import com.example.util.CloudRuntime
+import com.example.util.LocalVaultProfile
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
 
+    private fun showModeMessage(message: String) {
+        android.widget.Toast.makeText(applicationContext, message, android.widget.Toast.LENGTH_LONG).show()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LocalVaultProfile.install(applicationContext)
         configureAppCheck(this, intent)
+        CloudRuntime.retryPendingCleanup(applicationContext)
         OverlayPreferences.ensureLoaded(applicationContext)
         enableEdgeToEdge()
         setContent {
             MyApplicationTheme {
                 var offline by rememberSaveable { mutableStateOf(false) }
                 var grim by rememberSaveable { mutableStateOf(false) }
+                val cleanup by CloudRuntime.cleanup.collectAsState()
+                var errorDismissed by remember { mutableStateOf(false) }
+                LaunchedEffect(cleanup.running, cleanup.error) {
+                    if (cleanup.running > 0 || cleanup.error == null) errorDismissed = false
+                }
+                if (cleanup.error != null && !errorDismissed) {
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { errorDismissed = true },
+                        modifier = Modifier.testTag("cloud_cleanup_error_dialog"),
+                        title = { Text("Cloud cleanup problem") },
+                        text = { Text(cleanup.error.orEmpty() + " Your local journal has not been deleted.") },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    errorDismissed = true
+                                    if (LocalVaultProfile.isLocalSelected(applicationContext)) {
+                                        CloudRuntime.startEnterLocalMode(applicationContext)
+                                    }
+                                },
+                                modifier = Modifier.testTag("retry_cloud_cleanup")
+                            ) { Text("Retry cleanup") }
+                        },
+                        dismissButton = {
+                            androidx.compose.material3.TextButton(onClick = { errorDismissed = true }) {
+                                Text("Close")
+                            }
+                        }
+                    )
+                }
                 if (grim) {
                     OfflineGrimScreen(onExit = { grim = false })
                 } else if (offline) {
                     OfflineJournalScreen(onExit = { offline = false })
-                } else if (FirebaseApp.getApps(this@MainActivity).none { it.name == FirebaseApp.DEFAULT_APP_NAME }) {
-                    Surface(modifier = Modifier.fillMaxSize()) {
-                        Box(modifier = Modifier.padding(24.dp), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                Text("Use AlterEgo offline", modifier = Modifier.testTag("firebase_configuration_missing"))
-                                Text("Sign-in is unavailable in this build. Your journal and Grim chats stay on this device.")
-                                Button(onClick = { grim = true }, modifier = Modifier.testTag("open_offline_grim")) {
-                                    Text("Chat with Grim")
-                                }
-                                Button(onClick = { offline = true }, modifier = Modifier.testTag("open_offline_journal")) {
-                                    Text("Open offline journal")
+                } else {
+                    val firebaseConfigured = remember { LocalVaultProfile.isFirebaseConfigured(this@MainActivity) }
+                    var localSelected by remember { mutableStateOf(LocalVaultProfile.isLocalSelected(this@MainActivity)) }
+                    val retainedAccount = remember(localSelected, cleanup) {
+                        CloudRuntime.retainedAccountEmail(this@MainActivity)
+                            ?: if (CloudRuntime.hasSavedAccount(applicationContext)) {
+                                "the Google account previously saved on this device"
+                            } else null
+                    }
+                    when (LocalVaultProfile.resolveLaunchMode(firebaseConfigured, localSelected)) {
+                        LocalVaultProfile.LaunchMode.LOCAL_VAULT -> LocalVaultProfileApp(
+                            firebaseConfigured = firebaseConfigured,
+                            onOpenOfflineJournal = { offline = true },
+                            onOpenOfflineGrim = { grim = true },
+                            retainedCloudAccount = retainedAccount,
+                            onSignOutAndClearCloudCache = {
+                                CloudRuntime.startSignOutAndClearCloudCache(applicationContext)
+                            },
+                            onLeaveLocalProfile = {
+                                // Only called after the Settings confirmation naming the account.
+                                if (CloudRuntime.cleanup.value.running > 0) {
+                                    showModeMessage("Cloud cleanup is still running. Try again when it finishes.")
+                                } else if (CloudRuntime.hasPendingCleanup(applicationContext)) {
+                                    CloudRuntime.retryPendingCleanup(applicationContext)
+                                    showModeMessage("Retrying the unfinished cloud cleanup. Turn on cloud sync again after it finishes.")
+                                } else if (LocalVaultProfile.setLocalSelected(this@MainActivity, false)) {
+                                    // Firebase and App Check were skipped at startup while Local was selected.
+                                    configureAppCheck(this@MainActivity, intent)
+                                    localSelected = false
+                                } else {
+                                    showModeMessage("Could not save the cloud sync setting.")
                                 }
                             }
-                        }
+                        )
+                        LocalVaultProfile.LaunchMode.FIREBASE_AUTH -> MirrorPersonaAuthGate(
+                            onOpenOfflineJournal = { offline = true },
+                            onOpenOfflineGrim = { grim = true },
+                            onUseLocalProfile = {
+                                if (LocalVaultProfile.setLocalSelected(this@MainActivity, true)) {
+                                    localSelected = true
+                                    // Runs in the process scope, independent of this screen.
+                                    CloudRuntime.startEnterLocalMode(applicationContext)
+                                } else {
+                                    showModeMessage("Could not switch to Local Vault Profile. The setting was not saved.")
+                                }
+                            }
+                        )
                     }
-                } else {
-                    MirrorPersonaAuthGate(
-                        onOpenOfflineJournal = { offline = true },
-                        onOpenOfflineGrim = { grim = true }
-                    )
                 }
             }
         }
@@ -159,7 +224,8 @@ class MainActivity : ComponentActivity() {
 fun MirrorPersonaAuthGate(
     auth: FirebaseAuth = Firebase.auth,
     onOpenOfflineGrim: () -> Unit = {},
-    onOpenOfflineJournal: () -> Unit = {}
+    onOpenOfflineJournal: () -> Unit = {},
+    onUseLocalProfile: (() -> Unit)? = null
 ) {
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
@@ -168,7 +234,8 @@ fun MirrorPersonaAuthGate(
         AuthScreen(
             onAuthSuccess = {},
             onOpenOfflineJournal = onOpenOfflineJournal,
-            onOpenOfflineGrim = onOpenOfflineGrim
+            onOpenOfflineGrim = onOpenOfflineGrim,
+            onUseLocalProfile = onUseLocalProfile
         )
     } else {
         val uid = user.uid
@@ -190,15 +257,18 @@ fun MirrorPersonaAuthGate(
                 key = "analysis_$uid",
                 factory = JournalAnalysisViewModel.Factory
             )
+            val cloudSession by CloudRuntime.session.collectAsState()
+            val cloudSessions: com.example.ui.CloudSessionViewModelStore = viewModel(key = "cloud_session_store")
+            cloudSessions.attach(context.applicationContext as android.app.Application)
             val cloudSyncVm: CloudSyncViewModel = viewModel(
-                key = "cloud_$uid",
+                viewModelStoreOwner = cloudSessions,
+                key = "cloud_" + uid + "_" + cloudSession,
                 factory = viewModelFactory {
                     initializer {
                         val app = checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]) {
                             "Application must be provided in CreationExtras to instantiate CloudSyncViewModel"
                         }
-                        val databaseId = app.getString(R.string.firestore_database_id)
-                        val firestore = FirebaseFirestore.getInstance(databaseId)
+                        val firestore = CloudRuntime.firestoreForMainActivity(app)
                         val localDao = AppDatabase.getInstance(app).journalDao()
                         CloudSyncViewModel(
                             cloudRepository = FirestoreCloudRepository(firestore),
@@ -216,6 +286,7 @@ fun MirrorPersonaAuthGate(
                 cloudSyncViewModel = cloudSyncVm,
                 userDisplayName = displayName,
                 userEmail = userEmail,
+                onUseLocalProfile = onUseLocalProfile,
                 onSignOut = {
                     signOutFromFirebase(
                         credentialManager = credentialManager,
@@ -225,6 +296,45 @@ fun MirrorPersonaAuthGate(
             )
         }
     }
+}
+
+/**
+ * Local Vault Profile: the full app backed only by the device-local Room database
+ * (mirror_persona_db, the same store signed-in sessions use locally). No Firebase
+ * Auth, App Check, Firestore or CloudSyncViewModel is created here.
+ */
+@Composable
+fun LocalVaultProfileApp(
+    firebaseConfigured: Boolean,
+    onLeaveLocalProfile: () -> Unit,
+    onOpenOfflineJournal: (() -> Unit)? = null,
+    onOpenOfflineGrim: (() -> Unit)? = null,
+    onSignOutAndClearCloudCache: (() -> Unit)? = null,
+    retainedCloudAccount: String? = null
+) {
+    val personaVm: PersonaViewModel = viewModel(
+        key = "persona_local_vault",
+        factory = PersonaViewModel.Factory
+    )
+    val analysisVm: JournalAnalysisViewModel = viewModel(
+        key = "analysis_local_vault",
+        factory = JournalAnalysisViewModel.Factory
+    )
+    MirrorPersonaApp(
+        viewModel = personaVm,
+        journalAnalysisViewModel = analysisVm,
+        cloudSyncViewModel = null,
+        userDisplayName = "Local Vault Profile",
+        userEmail = null,
+        onSignOut = null,
+        localVaultProfile = true,
+        firebaseConfigured = firebaseConfigured,
+        onLeaveLocalProfile = onLeaveLocalProfile,
+        onOpenOfflineJournal = onOpenOfflineJournal,
+        onOpenOfflineGrim = onOpenOfflineGrim,
+        onSignOutAndClearCloudCache = onSignOutAndClearCloudCache,
+        retainedCloudAccount = retainedCloudAccount
+    )
 }
 
 sealed class NavigationItem(
@@ -250,7 +360,15 @@ fun MirrorPersonaApp(
     cloudSyncViewModel: CloudSyncViewModel? = null,
     userDisplayName: String? = null,
     userEmail: String? = null,
-    onSignOut: (() -> Unit)? = null
+    onSignOut: (() -> Unit)? = null,
+    localVaultProfile: Boolean = false,
+    firebaseConfigured: Boolean = true,
+    onUseLocalProfile: (() -> Unit)? = null,
+    onLeaveLocalProfile: (() -> Unit)? = null,
+    onOpenOfflineJournal: (() -> Unit)? = null,
+    onOpenOfflineGrim: (() -> Unit)? = null,
+    onSignOutAndClearCloudCache: (() -> Unit)? = null,
+    retainedCloudAccount: String? = null
 ) {
     val navController = rememberNavController()
     val items = listOf(
@@ -603,6 +721,14 @@ fun MirrorPersonaApp(
                                 userDisplayName = userDisplayName,
                                 userEmail = userEmail,
                                 onSignOut = onSignOut,
+                                localVaultProfile = localVaultProfile,
+                                firebaseConfigured = firebaseConfigured,
+                                onUseLocalProfile = onUseLocalProfile,
+                                onLeaveLocalProfile = onLeaveLocalProfile,
+                                onOpenOfflineJournal = onOpenOfflineJournal,
+                                onOpenOfflineGrim = onOpenOfflineGrim,
+                                onSignOutAndClearCloudCache = onSignOutAndClearCloudCache,
+                                retainedCloudAccount = retainedCloudAccount,
                                 isOverlayRunning = overlayController.isOverlayRunning,
                                 onToggleOverlay = overlayController.onToggleOverlay
                             )

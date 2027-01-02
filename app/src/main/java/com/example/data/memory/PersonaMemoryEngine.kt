@@ -1,5 +1,6 @@
 package com.example.data.memory
 
+import com.example.util.LocalVaultProfile
 import android.util.Log
 import com.example.data.database.DailyMoodLogEntity
 import com.example.data.database.JournalEntry
@@ -93,6 +94,7 @@ class PersonaMemoryEngine {
                 )
             )
         )
+        check(!LocalVaultProfile.isCloudBlockedForProcess()) { "Cloud AI disabled in Local Vault Profile" }
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
             modelName = "gemini-3.8-flash",
             generationConfig = generationConfig {
@@ -119,6 +121,7 @@ class PersonaMemoryEngine {
                 )
             )
         )
+        check(!LocalVaultProfile.isCloudBlockedForProcess()) { "Cloud AI disabled in Local Vault Profile" }
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
             modelName = "gemini-3.8-flash",
             generationConfig = generationConfig {
@@ -167,6 +170,7 @@ class PersonaMemoryEngine {
                 )
             )
         )
+        check(!LocalVaultProfile.isCloudBlockedForProcess()) { "Cloud AI disabled in Local Vault Profile" }
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
             modelName = "gemini-3.8-flash",
             generationConfig = generationConfig {
@@ -267,6 +271,7 @@ class PersonaMemoryEngine {
             """.trimIndent()
 
             val response = withTimeout(30_000L) {
+                check(!LocalVaultProfile.isCloudBlockedForProcess()) { "Cloud AI disabled in Local Vault Profile" }
                 extractionModel.generateContent(prompt)
             }
             val jsonStr = response.text ?: return@runCatching emptyList()
@@ -487,6 +492,7 @@ class PersonaMemoryEngine {
             """.trimIndent()
 
             val response = withTimeout(40_000L) {
+                check(!LocalVaultProfile.isCloudBlockedForProcess()) { "Cloud AI disabled in Local Vault Profile" }
                 synthesisModel.generateContent(prompt)
             }
             val jsonStr = response.text ?: throw IllegalStateException("Empty synthesis response")
@@ -689,6 +695,7 @@ class PersonaMemoryEngine {
             """.trimIndent()
 
             val response = withTimeout(60_000L) {
+                check(!LocalVaultProfile.isCloudBlockedForProcess()) { "Cloud AI disabled in Local Vault Profile" }
                 dailyJournalModel.generateContent(aiPrompt)
             }
             val jsonStr = response.text?.trim()

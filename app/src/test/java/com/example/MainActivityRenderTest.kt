@@ -8,6 +8,8 @@ import com.example.ui.JournalAnalysisViewModel
 import com.example.ui.theme.MyApplicationTheme
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -32,31 +34,43 @@ class MainActivityStartupTest {
     @get:Rule
     val composeTestRule = createAndroidComposeRule<MainActivity>()
 
+    /** Local Vault Profile keeps the separate offline Grim/journal screens reachable from Settings. */
+    private fun openSettingsInLocalVaultProfile() {
+        composeTestRule.onNodeWithTag("dashboard_active_persona_card").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Settings & Vault").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_vault_list")
+            .performScrollToNode(hasTestTag("local_vault_profile_card"))
+        composeTestRule.onNodeWithTag("local_vault_profile_status").assertIsDisplayed()
+    }
+
     @Test
     fun grimOpensWithoutFirebaseAndReturnsWithoutOpeningCloud() {
-        composeTestRule.onNodeWithTag("firebase_configuration_missing").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("open_offline_grim").performClick()
+        openSettingsInLocalVaultProfile()
+        composeTestRule.onNodeWithTag("open_offline_grim").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("offline_grim_screen").assertIsDisplayed()
         composeTestRule.onNodeWithTag("dashboard_active_persona_card").assertDoesNotExist()
         composeTestRule.onNodeWithTag("offline_grim_exit").performClick()
-        composeTestRule.onNodeWithTag("firebase_configuration_missing").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_active_persona_card").assertIsDisplayed()
     }
 
     @Test
     fun journalExitProtectsTheDraft() {
-        composeTestRule.onNodeWithTag("open_offline_journal").performClick()
+        openSettingsInLocalVaultProfile()
+        composeTestRule.onNodeWithTag("open_offline_journal").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("offline_journal_body").performScrollTo().performTextInput("Unsaved")
         composeTestRule.onNodeWithTag("offline_journal_exit").performScrollTo().performClick()
         composeTestRule.onNodeWithText("Keep writing").performClick()
         composeTestRule.onNodeWithTag("offline_journal_body").performScrollTo().assertTextContains("Unsaved")
         composeTestRule.onNodeWithTag("offline_journal_exit").performScrollTo().performClick()
         composeTestRule.onNodeWithText("Discard and leave").performClick()
-        composeTestRule.onNodeWithTag("open_offline_journal").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_active_persona_card").assertIsDisplayed()
     }
 
     @Test
     fun offlineDraftSurvivesActivityRecreation() {
-        composeTestRule.onNodeWithTag("open_offline_journal").performClick()
+        openSettingsInLocalVaultProfile()
+        composeTestRule.onNodeWithTag("open_offline_journal").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("offline_journal_title").performScrollTo().performTextInput("Synthetic title")
         composeTestRule.onNodeWithTag("offline_journal_body").performScrollTo().performTextInput("Synthetic draft")
         composeTestRule.activityRule.scenario.recreate()
@@ -65,14 +79,17 @@ class MainActivityStartupTest {
     }
 
     @Test
-    fun missingFirebaseConfigurationFailsClosed() {
-        composeTestRule.onNodeWithTag("firebase_configuration_missing").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("dashboard_active_persona_card").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("open_offline_journal").performClick()
+    fun missingFirebaseConfigurationOpensLocalVaultProfileWithoutCloud() {
+        // No google-services config in the test build: the full app opens on local storage.
+        composeTestRule.onNodeWithTag("firebase_configuration_missing").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("dashboard_active_persona_card").assertIsDisplayed()
+        openSettingsInLocalVaultProfile()
+        composeTestRule.onNodeWithTag("enable_cloud_sync").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("open_offline_journal").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("offline_journal_screen").assertIsDisplayed()
         composeTestRule.onNodeWithTag("dashboard_active_persona_card").assertDoesNotExist()
         composeTestRule.onNodeWithTag("offline_journal_exit").performClick()
-        composeTestRule.onNodeWithTag("firebase_configuration_missing").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_active_persona_card").assertIsDisplayed()
     }
 }
 

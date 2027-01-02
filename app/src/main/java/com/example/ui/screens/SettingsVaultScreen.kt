@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -92,7 +93,15 @@ fun SettingsVaultScreen(
     userEmail: String? = null,
     onSignOut: (() -> Unit)? = null,
     isOverlayRunning: Boolean = false,
-    onToggleOverlay: () -> Unit = {}
+    onToggleOverlay: () -> Unit = {},
+    localVaultProfile: Boolean = false,
+    firebaseConfigured: Boolean = true,
+    onUseLocalProfile: (() -> Unit)? = null,
+    onLeaveLocalProfile: (() -> Unit)? = null,
+    onOpenOfflineJournal: (() -> Unit)? = null,
+    onOpenOfflineGrim: (() -> Unit)? = null,
+    onSignOutAndClearCloudCache: (() -> Unit)? = null,
+    retainedCloudAccount: String? = null
 ) {
     val context = LocalContext.current
     val persona by viewModel.personaState.collectAsState()
@@ -155,6 +164,19 @@ fun SettingsVaultScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        item {
+            LocalVaultProfileCard(
+                localVaultProfile = localVaultProfile,
+                firebaseConfigured = firebaseConfigured,
+                onUseLocalProfile = onUseLocalProfile,
+                onLeaveLocalProfile = onLeaveLocalProfile,
+                onOpenOfflineJournal = onOpenOfflineJournal,
+                onOpenOfflineGrim = onOpenOfflineGrim,
+                onSignOutAndClearCloudCache = onSignOutAndClearCloudCache,
+                retainedCloudAccount = retainedCloudAccount
+            )
+        }
+
         if (cloudSyncViewModel != null) {
             item {
                 FirebaseCloudAccountCard(
@@ -936,3 +958,173 @@ fun SliderWithLabel(
     }
 }
 
+
+/**
+ * Shows the storage/sync mode and lets the user opt in to (or out of) Firebase sync.
+ * Switching modes never moves, copies or deletes journal data.
+ */
+@Composable
+internal fun LocalVaultProfileCard(
+    localVaultProfile: Boolean,
+    firebaseConfigured: Boolean,
+    onUseLocalProfile: (() -> Unit)?,
+    onLeaveLocalProfile: (() -> Unit)?,
+    onOpenOfflineJournal: (() -> Unit)? = null,
+    onOpenOfflineGrim: (() -> Unit)? = null,
+    onSignOutAndClearCloudCache: (() -> Unit)? = null,
+    retainedCloudAccount: String? = null
+) {
+    var confirmCloud by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
+    val cleanup by com.example.util.CloudRuntime.cleanup.collectAsState()
+    val cardContext = LocalContext.current
+    Card(
+        modifier = Modifier.fillMaxWidth().testTag("local_vault_profile_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Storage & sync", style = MaterialTheme.typography.titleMedium)
+            if (localVaultProfile) {
+                Text(
+                    "Local Vault Profile: cloud sync is off. AlterEgo does not start Firebase, " +
+                        "Firebase sign-in, App Check or cloud AI in this mode. Your journal stays in the " +
+                        "app's local database on this device, which is not encrypted and is not protected " +
+                        "by a separate device lock in this mode.",
+                    modifier = Modifier.testTag("local_vault_profile_status")
+                )
+                if (cleanup.running > 0) {
+                    Text(
+                        "Clearing the cached cloud copy…",
+                        modifier = Modifier.testTag("cloud_cleanup_running")
+                    )
+                }
+                val cleanupError = cleanup.error ?: remember(cleanup) {
+                    if (com.example.util.CloudRuntime.hasPendingCleanup(cardContext)) {
+                        "A previous cloud cleanup did not finish."
+                    } else null
+                }
+                if (cleanup.running == 0 && cleanupError != null) {
+                    Text(
+                        cleanupError + " You can retry the cleanup here.",
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("cloud_cleanup_error")
+                    )
+                    OutlinedButton(
+                        onClick = { com.example.util.CloudRuntime.startEnterLocalMode(cardContext.applicationContext) },
+                        modifier = Modifier.testTag("settings_retry_cloud_cleanup")
+                    ) { Text("Retry cleanup") }
+                }
+                cleanup.message?.let {
+                    Text(it, modifier = Modifier.testTag("cloud_cleanup_success"))
+                }
+                if (firebaseConfigured) {
+                    Text(
+                        "If you were signed in before switching, that Google sign-in stays saved on this " +
+                            "device until you sign out below. Switching to Local drops cloud changes that " +
+                            "had not been uploaded yet and clears the cached cloud copy; your local journal is kept. " +
+                            "To sign out or clear the cache after a restart, use Sign out and clear cloud cache below."
+                    )
+                }
+                if (onOpenOfflineGrim != null) {
+                    OutlinedButton(
+                        onClick = onOpenOfflineGrim,
+                        modifier = Modifier.testTag("open_offline_grim")
+                    ) {
+                        Text("Chat with Grim offline")
+                    }
+                }
+                if (onOpenOfflineJournal != null) {
+                    OutlinedButton(
+                        onClick = onOpenOfflineJournal,
+                        modifier = Modifier.testTag("open_offline_journal")
+                    ) {
+                        Text("Open separate offline journal")
+                    }
+                }
+                if (!firebaseConfigured) {
+                    Text("This build has no Firebase configuration, so cloud sync is unavailable.")
+                } else {
+                    if (onLeaveLocalProfile != null) {
+                        OutlinedButton(
+                            onClick = { confirmCloud = true },
+                            enabled = cleanup.running == 0,
+                            modifier = Modifier.testTag("enable_cloud_sync")
+                        ) {
+                            Text("Turn on cloud sync (sign in)")
+                        }
+                    }
+                    if (onSignOutAndClearCloudCache != null) {
+                        OutlinedButton(
+                            onClick = { confirmClear = true },
+                            enabled = cleanup.running == 0,
+                            modifier = Modifier.testTag("sign_out_clear_cloud_cache")
+                        ) {
+                            Text("Sign out and clear cloud cache")
+                        }
+                    }
+                }
+            } else {
+                Text("Signed in. Cloud sync is available for this account.")
+                if (onUseLocalProfile != null) {
+                    OutlinedButton(
+                        onClick = onUseLocalProfile,
+                        modifier = Modifier.testTag("switch_to_local_vault_profile")
+                    ) {
+                        Text("Switch to Local Vault Profile (sync off)")
+                    }
+                }
+            }
+        }
+    }
+
+    if (confirmCloud && onLeaveLocalProfile != null) {
+        val account = retainedCloudAccount ?: "the Google account you sign in with"
+        AlertDialog(
+            onDismissRequest = { confirmCloud = false },
+            modifier = Modifier.testTag("confirm_cloud_sync_dialog"),
+            title = { Text("Turn on cloud sync?") },
+            text = {
+                Text(
+                    "Cloud sync will use " + account + ". After sync is on, AlterEgo uploads this " +
+                        "device's profile details (display name, persona and growth stats) to that " +
+                        "account and overwrites those fields in its cloud profile. Journal entries, moods " +
+                        "and memories are uploaded only when you tap backup."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { confirmCloud = false; onLeaveLocalProfile() },
+                    enabled = cleanup.running == 0,
+                    modifier = Modifier.testTag("confirm_cloud_sync")
+                ) { Text("Turn on cloud sync") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCloud = false }) { Text("Stay local") }
+            }
+        )
+    }
+
+    if (confirmClear && onSignOutAndClearCloudCache != null) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            modifier = Modifier.testTag("confirm_clear_cloud_cache_dialog"),
+            title = { Text("Sign out and clear cloud cache?") },
+            text = {
+                Text(
+                    "Signs out the Google account saved on this device and deletes the Firestore " +
+                        "cache on this device, including cloud changes not yet uploaded. Your local " +
+                        "journal is not deleted, and nothing is deleted from the cloud."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { confirmClear = false; onSignOutAndClearCloudCache() },
+                    modifier = Modifier.testTag("confirm_clear_cloud_cache")
+                ) { Text("Sign out and clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) { Text("Cancel") }
+            }
+        )
+    }
+}

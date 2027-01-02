@@ -62,7 +62,8 @@ import com.example.R
 fun AuthScreen(
     onAuthSuccess: () -> Unit,
     onOpenOfflineGrim: () -> Unit = {},
-    onOpenOfflineJournal: () -> Unit = {}
+    onOpenOfflineJournal: () -> Unit = {},
+    onUseLocalProfile: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -234,6 +235,14 @@ fun AuthScreen(
                 }
             )
 
+            if (onUseLocalProfile != null) {
+                OutlinedButton(
+                    onClick = onUseLocalProfile,
+                    modifier = Modifier.fillMaxWidth().testTag("use_local_vault_profile")
+                ) {
+                    Text("Use Local Vault Profile (no sign-in)")
+                }
+            }
             OutlinedButton(
                 onClick = onOpenOfflineGrim,
                 modifier = Modifier.fillMaxWidth().testTag("open_offline_grim")

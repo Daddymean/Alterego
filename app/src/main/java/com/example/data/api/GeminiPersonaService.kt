@@ -1,5 +1,7 @@
 package com.example.data.api
 
+import com.example.util.CloudRuntime
+import com.example.util.LocalVaultProfile
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Base64
@@ -41,6 +43,10 @@ class GeminiPersonaService(private val context: Context) {
         jsonPayload: JSONObject,
         useSearch: Boolean = false
     ): String = withContext(Dispatchers.IO) {
+        // Local Vault Profile: never send journal/persona data to cloud AI.
+        if (LocalVaultProfile.isCloudBlocked(context)) {
+            return@withContext "API key not found. Please set GEMINI_API_KEY in secrets."
+        }
         val apiKey = getApiKey()
         if (apiKey.isBlank() || apiKey == "MY_GEMINI_API_KEY") {
             return@withContext "API key not found. Please set GEMINI_API_KEY in secrets."
@@ -57,7 +63,7 @@ class GeminiPersonaService(private val context: Context) {
             .build()
 
         try {
-            client.newCall(request).execute().use { response ->
+            client.newCall(request).also { CloudRuntime.trackAiCall(it) }.execute().use { response ->
                 val responseBodyStr = response.body?.string() ?: ""
                 if (!response.isSuccessful) {
                     return@withContext "Error ${response.code}: $responseBodyStr"

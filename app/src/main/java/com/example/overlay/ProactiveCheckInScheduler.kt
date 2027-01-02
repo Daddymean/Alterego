@@ -232,6 +232,7 @@ object CheckInScheduler {
 
 class CheckInReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        com.example.util.FirebaseBootstrap.ensureInitializedIfCloudMode(context)
         val slot = intent.getStringExtra(CheckInScheduler.EXTRA_SLOT) ?: CheckInScheduler.SLOT_MORNING
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {

@@ -257,6 +257,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
 
     @OptIn(PublicPreviewAPI::class)
     private fun getOrCreateGeminiTtsModel(voiceId: String): GenerativeModel {
+        check(!LocalVaultProfile.isCloudBlockedForProcess()) { "Cloud AI disabled in Local Vault Profile" }
         return synchronized(geminiModelCache) {
             geminiModelCache.getOrPut(voiceId) {
                 val config = generationConfig {

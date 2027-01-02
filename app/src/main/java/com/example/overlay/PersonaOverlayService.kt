@@ -133,6 +133,7 @@ class PersonaOverlayService :
 
     override fun onCreate() {
         super.onCreate()
+        com.example.util.FirebaseBootstrap.ensureInitializedIfCloudMode(this)
         savedStateRegistryController.performRestore(null)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
 
