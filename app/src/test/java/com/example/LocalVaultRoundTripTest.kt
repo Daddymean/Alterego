@@ -100,6 +100,7 @@ class LocalVaultRoundTripTest {
         FirebaseApp.getApps(context).toList().forEach { it.delete() }
         context.getSharedPreferences(LocalVaultProfile.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences(CloudRuntime.CLEANUP_PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+        File(context.noBackupFilesDir, LocalVaultProfile.FAIL_CLOSED_MARKER).delete()
         LocalVaultProfile.resetFileChecksForTests()
         LocalVaultProfile.install(context)
         LocalVaultProfile.firebaseConfiguredOverrideForTests = true
@@ -124,6 +125,7 @@ class LocalVaultRoundTripTest {
         context.getSharedPreferences(authStoreName(), Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences(LocalVaultProfile.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences(CloudRuntime.CLEANUP_PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+        File(context.noBackupFilesDir, LocalVaultProfile.FAIL_CLOSED_MARKER).delete()
         LocalVaultProfile.firebaseConfiguredOverrideForTests = null
         LocalVaultProfile.resetFileChecksForTests()
     }

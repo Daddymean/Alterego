@@ -29,6 +29,7 @@ class LocalVaultStorageFallbackTest {
         prefs().edit().clear().commit()
         file().parentFile?.mkdirs()
         file().delete()
+        File(context.noBackupFilesDir, LocalVaultProfile.FAIL_CLOSED_MARKER).delete()
         context.getSharedPreferences("existing_install", Context.MODE_PRIVATE).edit().putInt("x", 1).commit()
         LocalVaultProfile.resetFileChecksForTests()
     }
@@ -38,6 +39,7 @@ class LocalVaultStorageFallbackTest {
         LocalVaultProfile.preferencesForTests = null
         LocalVaultProfile.firebaseConfiguredOverrideForTests = null
         prefs().edit().clear().commit()
+        File(context.noBackupFilesDir, LocalVaultProfile.FAIL_CLOSED_MARKER).delete()
         LocalVaultProfile.resetFileChecksForTests()
     }
 

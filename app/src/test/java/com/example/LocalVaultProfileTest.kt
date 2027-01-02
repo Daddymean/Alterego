@@ -23,6 +23,8 @@ class LocalVaultProfileTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         context.getSharedPreferences(LocalVaultProfile.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+        java.io.File(context.noBackupFilesDir, LocalVaultProfile.FAIL_CLOSED_MARKER).delete()
+        LocalVaultProfile.resetFileChecksForTests()
     }
 
     @Test
