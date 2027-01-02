@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/artemis-emulator-lab.yml'
+      - '.github/workflows/artemis-ui-tests.yml'
+      - 'tests/test_artemis_flash.py'
       - 'tools/artemis_emulator.py'
       - 'tools/artemis_emulator_run.sh'
       - 'tests/test_artemis_emulator.py'
@@ -14,6 +16,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/artemis-emulator-lab.yml'
+      - '.github/workflows/artemis-ui-tests.yml'
+      - 'tests/test_artemis_flash.py'
       - 'tools/artemis_emulator.py'
       - 'tools/artemis_emulator_run.sh'
       - 'tests/test_artemis_emulator.py'
