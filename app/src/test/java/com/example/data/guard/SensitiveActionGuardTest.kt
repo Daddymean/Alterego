@@ -232,6 +232,100 @@ class SensitiveActionGuardTest {
     }
 
     @Test
+    fun `hyphenated one-time code labels are hard denied`() {
+        val field = SensitiveActionGuard.ElementSignature(
+            id = "n1",
+            text = "One-time code",
+            isClickable = true
+        )
+        val screen = sampleScreen(elements = listOf(field))
+        val verdict = SensitiveActionGuard.evaluate(
+            SensitiveActionGuard.ActionRequest(
+                kind = SensitiveActionGuard.ActionKind.TAP,
+                targetElementId = "n1",
+                publishedFingerprint = screen.fingerprint(),
+                liveScreen = screen
+            )
+        )
+        assertTrue(verdict.isHardDenied)
+        assertEquals(SensitiveActionGuard.CODE_PASSWORD_OR_SECRET, verdict.code)
+    }
+
+    @Test
+    fun `bidi overrides and isolates cannot disguise password or payment labels`() {
+        val disguised = listOf(
+            "Pass\u202Eword",
+            "Pass\u2066word",
+            "Pay\u202E Now"
+        )
+        for (label in disguised) {
+            val screen = sampleScreen(
+                elements = listOf(
+                    SensitiveActionGuard.ElementSignature(id = "n1", text = label, isClickable = true)
+                )
+            )
+            val verdict = SensitiveActionGuard.evaluate(
+                SensitiveActionGuard.ActionRequest(
+                    kind = SensitiveActionGuard.ActionKind.TAP,
+                    targetElementId = "n1",
+                    publishedFingerprint = screen.fingerprint(),
+                    liveScreen = screen
+                )
+            )
+            assertTrue("Bidi-disguised label should be hard-denied: $label", verdict.isHardDenied)
+        }
+    }
+
+    @Test
+    fun `terminal packages and TYPE_NULL editors are hard denied while lookalikes are not`() {
+        val terminals = listOf("com.termux", "org.connectbot", "jackpal.androidterm")
+        for (pkg in terminals) {
+            val screen = sampleScreen(packageName = pkg)
+            val verdict = SensitiveActionGuard.evaluate(
+                SensitiveActionGuard.ActionRequest(
+                    kind = SensitiveActionGuard.ActionKind.TAP,
+                    targetElementId = "n1",
+                    publishedFingerprint = screen.fingerprint(),
+                    liveScreen = screen
+                )
+            )
+            assertTrue("Expected HARD_DENY for terminal package $pkg", verdict.isHardDenied)
+            assertEquals(SensitiveActionGuard.CODE_TERMINAL_SURFACE, verdict.code)
+        }
+
+        val nullTypeField = SensitiveActionGuard.ElementSignature(
+            id = "n1",
+            text = "shell",
+            inputType = "null",
+            isClickable = true
+        )
+        val nullTypeScreen = sampleScreen(packageName = "com.example.app", elements = listOf(nullTypeField))
+        val nullTypeVerdict = SensitiveActionGuard.evaluate(
+            SensitiveActionGuard.ActionRequest(
+                kind = SensitiveActionGuard.ActionKind.TAP,
+                targetElementId = "n1",
+                publishedFingerprint = nullTypeScreen.fingerprint(),
+                liveScreen = nullTypeScreen
+            )
+        )
+        assertTrue(nullTypeVerdict.isHardDenied)
+        assertEquals(SensitiveActionGuard.CODE_TERMINAL_SURFACE, nullTypeVerdict.code)
+
+        for (pkg in listOf("com.example.chat", "com.termux.fake")) {
+            val screen = sampleScreen(packageName = pkg)
+            val verdict = SensitiveActionGuard.evaluate(
+                SensitiveActionGuard.ActionRequest(
+                    kind = SensitiveActionGuard.ActionKind.TAP,
+                    targetElementId = "n1",
+                    publishedFingerprint = screen.fingerprint(),
+                    liveScreen = screen
+                )
+            )
+            assertFalse("Lookalike or ordinary package must not be hard-denied: $pkg", verdict.isHardDenied)
+        }
+    }
+
+    @Test
     fun `offline WebGL2 portrait blocks external urls enforces CSP and serializes bounded frame state`() {
         assertTrue(OfflineWebGl2Portrait.isAllowedLocalAssetUrl(OfflineWebGl2Portrait.ASSET_URL))
         assertTrue(OfflineWebGl2Portrait.isAllowedLocalAssetUrl("about:blank"))

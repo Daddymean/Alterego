@@ -15,10 +15,9 @@ import org.robolectric.annotation.Config
  * (src/test/resources/privacy-golden/privacy_golden_vectors.json), which
  * Agentickeyboard's EditorPrivacy test suite carries byte-for-byte identically.
  *
- * Tests only: no production behavior changes. A vector whose "knownFailing" entry
- * names SensitiveActionGuard records a current disagreement with the suite's
- * intended outcome. Such a case asserts that the disagreement still exists, so a
- * later fix makes this test fail and the record can be removed.
+ * Every vector asserts the suite's intended outcome. HARD_DENY counts as
+ * sensitive. knownFailing records from earlier misses are ignored once the
+ * guard matches expected, so the shared JSON pin can stay byte-identical.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -85,6 +84,7 @@ class SensitiveActionGuardGoldenVectorsTest {
             text = v.label ?: "",
             isPassword = passwordInput,
             isClickable = true,
+            inputType = v.inputType.orEmpty(),
         )
         val screen = SensitiveActionGuard.ScreenSnapshot(
             packageName = v.packageName ?: "org.wikipedia",
@@ -118,28 +118,14 @@ class SensitiveActionGuardGoldenVectorsTest {
     fun sensitiveActionGuardAgainstGoldenVectors() {
         val (_, vectors) = load()
         val unexpected = ArrayList<String>()
-        var knownStillFailing = 0
         for (v in vectors) {
             val observed = observe(v)
-            val known = v.known
-            if (known == null) {
-                if (observed != v.expectedSensitive) {
-                    unexpected += v.id + " [" + v.category + "/" + v.kind + "] expected sensitive=" +
-                        v.expectedSensitive + " observed=" + observed
-                }
-            } else {
-                if (observed == v.expectedSensitive) {
-                    unexpected += v.id + " is recorded as known-failing but now matches expected; remove its knownFailing entry"
-                } else if (observed != known.observedSensitive) {
-                    unexpected += v.id + " known-failing observation changed: recorded=" +
-                        known.observedSensitive + " observed=" + observed
-                } else {
-                    knownStillFailing++
-                    println("KNOWN-FAILING " + v.id + ": " + known.issue)
-                }
+            if (observed != v.expectedSensitive) {
+                unexpected += v.id + " [" + v.category + "/" + v.kind + "] expected sensitive=" +
+                    v.expectedSensitive + " observed=" + observed
             }
         }
-        println("vectors=" + vectors.size + " knownFailing=" + knownStillFailing)
+        println("vectors=" + vectors.size)
         assertTrue(unexpected.joinToString("\n"), unexpected.isEmpty())
     }
 

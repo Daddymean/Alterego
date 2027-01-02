@@ -53,7 +53,8 @@ object SensitiveActionGuard {
         val bounds: String = "",
         val isPassword: Boolean = false,
         val isEditable: Boolean = false,
-        val isClickable: Boolean = false
+        val isClickable: Boolean = false,
+        val inputType: String = ""
     )
 
     data class ScreenSnapshot(
@@ -101,6 +102,7 @@ object SensitiveActionGuard {
     const val CODE_PAYMENT_TRIGGER = "PAYMENT_TRIGGER_DENIED"
     const val CODE_PASSWORD_OR_SECRET = "PASSWORD_OR_SECRET_FIELD_DENIED"
     const val CODE_PIN_KEYPAD = "SECURITY_KEYPAD_DENIED"
+    const val CODE_TERMINAL_SURFACE = "TERMINAL_SURFACE_DENIED"
     const val CODE_SENSITIVE_WINDOW = "SENSITIVE_WINDOW_DENIED"
     const val CODE_UNATTENDED_DENIED = "UNATTENDED_APPROVAL_UNAVAILABLE"
     const val CODE_TARGET_UNRESOLVED = "TARGET_ELEMENT_UNRESOLVED"
@@ -128,6 +130,15 @@ object SensitiveActionGuard {
                 Tier.HARD_DENY,
                 CODE_PAYMENT_APP_OR_HOST,
                 "Financial, banking, wallet, or credential-vault apps are hard-denied"
+            )
+        }
+
+        // 3b. Terminal emulators and TYPE_NULL editors can expose shells and secrets.
+        if (isTerminalPackage(pkg) || screen.elements.any { isNullInputType(it.inputType) }) {
+            return Verdict(
+                Tier.HARD_DENY,
+                CODE_TERMINAL_SURFACE,
+                "Terminal apps and TYPE_NULL editors are hard-denied"
             )
         }
 
@@ -243,20 +254,25 @@ object SensitiveActionGuard {
     }
 
     /**
-     * Strips zero-width characters, soft hyphens, and control characters, folds
-     * case, and produces both space-normalized and space-collapsed forms so
-     * obfuscations like `p a y  n o w` or `立\u200b即\u200c付 款` cannot evade checks.
+     * Strips zero-width characters, bidi controls, soft hyphens, and control
+     * characters, folds case, and produces both space-normalized and
+     * space-collapsed forms so obfuscations like `p a y  n o w`,
+     * `One-time code`, or `立\u200b即\u200c付 款` cannot evade checks.
      */
     internal fun normalizeForDisguiseScan(raw: String?): Pair<String, String> {
         if (raw.isNullOrBlank()) return "" to ""
         val cleaned = buildString(raw.length) {
             for (ch in raw) {
-                if (ch in ZERO_WIDTH_AND_FORMAT_CHARS || ch.isISOControl()) continue
+                if (isDisguiseFormatChar(ch) || ch.isISOControl()) continue
                 append(ch.lowercaseChar())
             }
         }
         val singleSpaced = cleaned.trim().replace(MULTI_SPACE_REGEX, " ")
-        val collapsed = singleSpaced.replace(" ", "")
+        val collapsed = buildString(singleSpaced.length) {
+            for (ch in singleSpaced) {
+                if (ch.isLetterOrDigit() || ch in '\u4e00'..'\u9fff') append(ch)
+            }
+        }
         return singleSpaced to collapsed
     }
 
@@ -266,6 +282,20 @@ object SensitiveActionGuard {
         return SENSITIVE_PACKAGE_TOKENS.any { token ->
             pkgLower.contains(".$token") || pkgLower.startsWith("$token.")
         }
+    }
+
+    internal fun isTerminalPackage(pkgLower: String): Boolean =
+        pkgLower.isNotEmpty() && pkgLower in TERMINAL_PACKAGES
+
+    internal fun isNullInputType(raw: String?): Boolean {
+        val value = raw?.trim()?.lowercase().orEmpty()
+        return value == "null" || value == "type_null" || value == "0"
+    }
+
+    private fun isDisguiseFormatChar(ch: Char): Boolean {
+        if (ch in ZERO_WIDTH_AND_FORMAT_CHARS) return true
+        if (ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069' || ch == '\u061C') return true
+        return Character.getType(ch.code) == Character.FORMAT.toInt()
     }
 
     internal fun isPaymentOrCredentialUrl(rawUrl: String?): Boolean {
@@ -338,6 +368,12 @@ object SensitiveActionGuard {
     private val NON_ALNUM_REGEX = "[^a-z0-9\\u4e00-\\u9fff]+".toRegex()
     private val CURRENCY_CHARGE_REGEX = "(\\$|€|£|¥|usd|eur|gbp|cny|rmb)\\s*\\d+|\\d+(?:\\.\\d{1,2})?\\s*(元|usd|dollars)".toRegex()
 
+    private val TERMINAL_PACKAGES = setOf(
+        "com.termux",
+        "org.connectbot",
+        "jackpal.androidterm"
+    )
+
     private val DEDICATED_SENSITIVE_PACKAGES = setOf(
         "com.google.android.apps.walletnfcrel",
         "com.paypal.android.p2pmobile",
@@ -383,7 +419,7 @@ object SensitiveActionGuard {
 
     private val SECRET_FIELD_COLLAPSED = listOf(
         "password", "passcode", "passphrase", "verificationcode", "securitycode",
-        "onetimecode", "creditcard", "cardnumber", "密码", "支付密码", "验证码"
+        "onetimecode", "onetimepassword", "creditcard", "cardnumber", "密码", "支付密码", "验证码"
     )
 
     private val PAYMENT_ACTION_PHRASES_SPACED = listOf(
@@ -429,7 +465,7 @@ object ScreenSnapshotGuard {
             feed(el.resourceId)
             feed(el.className)
             feed(el.bounds)
-            feed("${el.isPassword}:${el.isEditable}:${el.isClickable}")
+            feed("${el.isPassword}:${el.isEditable}:${el.isClickable}:${el.inputType}")
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
