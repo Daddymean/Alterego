@@ -199,21 +199,44 @@ object LocalVaultProfile {
         writeSelected(context, selected)
 
     @Synchronized
-    private fun writeSelected(context: Context, selected: Boolean): Boolean =
-        try {
-            val id = File(prefsDir(context), PREFS_NAME + ".xml").absolutePath
-            val ok = prefs(context).edit()
+    private fun writeSelected(context: Context, selected: Boolean): Boolean {
+        val id = File(prefsDir(context), PREFS_NAME + ".xml").absolutePath
+        return try {
+            val p = prefs(context)
+            // Persist the requested mode only when this write succeeds. A failed
+            // commit() can still change the in-memory value, so a Local→Cloud
+            // switch must not leave CLOUD stored while the UI stays Local.
+            val ok = p.edit()
                 .putString(KEY_MODE, if (selected) MODE_LOCAL else MODE_CLOUD)
                 .putBoolean(KEY_LOCAL_SELECTED, selected)
                 .commit()
             if (ok) {
                 failedMigrationFiles.remove(id)
                 checkedFiles.add(id)
+                true
+            } else {
+                keepLocalAfterFailedWrite(id, p)
+                false
             }
-            ok
         } catch (e: Exception) {
+            try {
+                keepLocalAfterFailedWrite(id, prefs(context))
+            } catch (_: Exception) {
+                failedMigrationFiles.add(id)
+            }
             false
         }
+    }
+
+    /** Fail closed: record the file and persist LOCAL so stored mode matches the UI. */
+    private fun keepLocalAfterFailedWrite(id: String, p: SharedPreferences) {
+        failedMigrationFiles.add(id)
+        writeMode(p, StoredMode.LOCAL)
+        try {
+            p.edit().putBoolean(KEY_LOCAL_SELECTED, true).commit()
+        } catch (_: Exception) {
+        }
+    }
 
     /**
      * True when this build carries Firebase config (google-services resources).
