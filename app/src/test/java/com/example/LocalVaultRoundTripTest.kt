@@ -108,6 +108,7 @@ class LocalVaultRoundTripTest {
 
     @After
     fun tearDown() {
+        LocalVaultProfile.preferencesForTests = null
         scenario?.close()
         scenario = null
         pumpUntil(5000) { CloudRuntime.cleanup.value.running == 0 }
@@ -266,6 +267,37 @@ class LocalVaultRoundTripTest {
         assertListenerReads(second, "after")
         assertTrue(runPumped { repo(second).syncJournalEntriesToCloud(emptyList()) }.isSuccess)
         assertTrue("Old repository must remain invalid", runPumped { repo(first).fetchAllCloudSnapshot(uid) }.isFailure)
+    }
+
+
+    @Test
+    fun failedCloudConsentInSettingsKeepsLocalProfileAndNeverStartsCloud() {
+        assertTrue(LocalVaultProfile.setLocalSelected(context, true))
+        val real = context.getSharedPreferences(LocalVaultProfile.PREFS_NAME, Context.MODE_PRIVATE)
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        openSettings()
+        LocalVaultProfile.preferencesForTests = interceptModeCommit(real) { selected, editor ->
+            if (selected == false) {
+                assertTrue(editor.commit())
+                false
+            } else editor.commit()
+        }
+        compose.onNodeWithTag("enable_cloud_sync").performScrollTo().performClick()
+        compose.onNodeWithTag("confirm_cloud_sync").performClick()
+        compose.waitForIdle()
+
+        assertTrue(LocalVaultProfile.isCloudBlockedForProcess())
+        assertTrue(FirebaseApp.getApps(context).isEmpty())
+        assertNull(cloudVm())
+        compose.onNodeWithTag("enable_cloud_sync").assertExists()
+
+        LocalVaultProfile.preferencesForTests = null
+        LocalVaultProfile.resetFileChecksForTests()
+        scenario!!.recreate()
+        compose.waitForIdle()
+        assertTrue(LocalVaultProfile.isCloudBlockedForProcess())
+        assertTrue(FirebaseApp.getApps(context).isEmpty())
+        assertNull(cloudVm())
     }
 
     private fun cacheFiles(): List<File> =
