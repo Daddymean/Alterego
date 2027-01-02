@@ -124,7 +124,11 @@ fun OfflineRoadmapLabScreen(onExit: () -> Unit) {
     // 3. Live Tensor G5 / LiteRT / Bellbird hardware probe
     val hardwareReport = remember(context) {
         val sdk = Build.VERSION.SDK_INT
-        val soc = if (sdk >= Build.VERSION_CODES.O) TensorNpuPolicy.currentSocModel() else Build.HARDWARE.orEmpty()
+        val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            TensorNpuPolicy.currentSocModel()
+        } else {
+            Build.HARDWARE.orEmpty()
+        }
         val nativeDir = File(context.applicationInfo.nativeLibraryDir)
         val hasCompiler = File(nativeDir, TensorNpuPolicy.GOOGLE_TENSOR_COMPILER_PLUGIN_LIB).isFile
         val hasDispatch = File(nativeDir, TensorNpuPolicy.GOOGLE_TENSOR_DISPATCH_LIB).isFile

@@ -24,3 +24,5 @@ debug.keystore.base64
 app/google-services.json
 alterego-test.keystore
 native/bellbird-bridge/target/
+release-outputs/
+

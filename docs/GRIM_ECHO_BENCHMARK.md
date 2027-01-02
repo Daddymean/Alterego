@@ -447,3 +447,147 @@ and compare the direct medians at 4,600 across passes. Use five processes
 per diagnostic per revision. Keep these results separate from the paired
 gate, including when the timings disagree. Thread allocations do not
 measure peak or retained heap. No inference or device energy is measured.
+
+## Ideographic full stop on December 28, 2026
+
+On `a154a85`, the question scanner walked backward past the ideographic
+full stop (。) before an ASCII question. It could tokenize a whole statement
+as part of that question and remove the statement along with it. In the
+japaneseEnd fixture, preparing prior question tokens took 241–300 µs out
+of 537–570 µs per scripted turn. Replacing just the last ideographic full
+stop with an ASCII period reduced preparation to 3 µs in the same probe.
+
+The scanner now stops at U+3002 in addition to its existing boundaries.
+Only the clause after the stop participates in question matching. This
+can change the decision to repair when the same short question follows
+different statements, or when two distinct questions follow similar
+statements. Full-width question marks are still ordinary text. There is
+no change to the similarity threshold, retry limit or generation budget.
+
+The same probe measured 2 µs preparing history in 43–54 µs per turn after
+the change. Ranges cover two medians of 151 measured turns following 700
+warmups. Preparation includes the six-turn question scan and word sets
+inside the lazy prior block. It overlaps the candidate check. The probe
+is separate from both app code and the uninstrumented benchmark.
+
+### Run the history comparison
+
+Copy this revision's GrimFollowUpBenchmarkTest.kt into a checkout of
+`a154a853a9b30ae538c3fb77e0ec22b787400a97` for the baseline. Use identical
+toolchains and run this on each revision.
+
+```sh
+GRIM_BENCHMARK=1 bash gradlew --no-daemon :app:testDebugUnitTest --rerun-tasks \
+  --tests 'com.example.data.grim.GrimFollowUpBenchmarkTest.benchmarkQuestionBoundaries' --info
+```
+
+The direct request contains a fresh question. Every turn checks that it
+returns the exact reply after one generation. The six cases use a matched
+pair of long Japanese bodies with different stops, a mixed catalog, a
+single short history, several questions per turn and a no-question control.
+Each uses 500 warmups and 51 measured turns. This includes context building
+but skips follow-up echo checks.
+
+For the paired JVM comparison use the December 27 procedure with all
+15 existing cases and append benchmarkQuestionBoundaries in the same
+process. Add its six cases once each. Keep direct and single critical.
+Measure elapsed µs, lower is better. Report thread CPU and allocated
+bytes separately. Several inputs are related so the gate is exploratory.
+Keep the standalone direct diagnostic separate. No inference, peak heap,
+device battery or workload frequency is measured.
+
+## Dense question preparation on December 29, 2026
+
+On `d148a7ca70bfe3eed9e75d326a6efeb3c749858d`, a synthetic follow-up with
+six turns of 60 six-word questions and 60 new questions spent 178 µs
+building the prior word sets and 102 µs checking candidates in a 403 µs
+turn. With direct scanning of lowercase ASCII runs those measurements
+were 107 µs, 92 µs and 334 µs. These are diagnostic host JVM medians
+of 251 turns after 1,000 warmups. The first interval covers the lazy
+prior list in generateGrimReply, including scanning and tokenization.
+The second sums isRepeated calls. Timers add overhead.
+
+Use this revision's GrimFollowUpBenchmarkTest.kt on both revisions.
+Run the same command in each checkout with identical toolchains.
+
+```sh
+GRIM_BENCHMARK=1 bash gradlew --no-daemon :app:testDebugUnitTest --rerun-tasks \
+  --tests 'com.example.data.grim.GrimFollowUpBenchmarkTest.benchmarkDenseSimilarity' --info
+```
+
+Each case checks the exact reply and generation count. Compare six-word
+questions with punctuation-separated equivalents and a mixed Japanese
+control. The latter keeps the original Unicode regex. The five-word,
+single-candidate and repeated-question repair cases are unchanged.
+Each history has six turns with 60, 20, 3 or 1 questions per turn.
+Use 1,000 warmups for 60 and 20, otherwise 300, then 51 measured turns.
+
+For the paired comparison append benchmarkDenseSimilarity to the
+December 28 sequence. Include the six 60-question cases once each
+alongside the previous 21 cases, retaining the same two critical cases.
+Use five fresh JVMs per revision in AB BA AB BA AB order. Evaluate
+elapsed µs with the paired gate and inspect smaller histories separately.
+Thread CPU and bytes allocated are diagnostics. This stress test cannot
+estimate model latency, typical traffic, retained memory or battery use.
+
+## Unicode question words on December 30, 2026
+
+Use `25fc9de4be68e94c95ee77cef435210f7a2a4f98` as the baseline. Copy the
+candidate GrimFollowUpBenchmarkTest.kt to the baseline checkout and run
+this command on both revisions with the same toolchain.
+
+```sh
+GRIM_BENCHMARK=1 bash gradlew --no-daemon :app:testDebugUnitTest --rerun-tasks \
+  --tests 'com.example.data.grim.GrimFollowUpBenchmarkTest.benchmarkDenseSimilarity' --info
+```
+
+For each history size, compare unicode, unicodeFirst and unicodeMiddle.
+They move the Japanese token within the same six-word set in both history
+and candidate questions. Supplementary Han characters occupy two UTF-16
+code units. The numbers case includes a Roman numeral and a fraction.
+The unicodeRepeat case must trigger one repair. Every synthetic turn
+checks the reply and generation count. Retain the 60, 20, 3 and 1
+questions per turn settings, warmups and 51 samples from December 29.
+
+For the paired elapsed comparison, add all five new 60-question cases
+to the December 29 suite for 32 cases, with direct and single still
+critical. Use five fresh JVMs per revision in AB BA AB BA AB order.
+Keep the other history sizes, thread CPU and allocated bytes separate.
+Cases share inputs and are exploratory. A host JVM cannot validate the
+Unicode data of every Android runtime, real model answers or energy use.
+
+The word scanner keeps whole-string ROOT lowercasing. Its boundaries
+follow the letter and number categories in the existing regex, including
+supplementary characters. The separate history filter still uses the
+regex to check for the existence of a word.
+
+## Question word-set allocation on December 31, 2026
+
+Compare against `027cccb889fdb3dbe0af7c447a21af4ee4e50711`. Use this
+revision's GrimFollowUpBenchmarkTest.kt on both checkouts. With the same
+toolchain on each, run
+
+```sh
+GRIM_BENCHMARK=1 bash gradlew --no-daemon :app:testDebugUnitTest --rerun-tasks \
+  --tests 'com.example.data.grim.GrimFollowUpBenchmarkTest.benchmarkDenseSimilarity' --info
+```
+
+The duplicates fixture repeats tokens with and without case changes.
+The eight, nine and sixteen fixtures exercise increasing numbers of
+distinct words. Check both sides of collection growth because savings
+on short questions may disappear as the set grows. No token count is
+a matching limit. Every turn checks the reply and generation count.
+
+For each revision use five fresh JVMs in AB BA AB BA AB order and the
+December 30 suite plus the four new 60-question cases (36 total).
+Keep direct and single critical. Compare the thread's allocated bytes
+per scripted turn and elapsed microseconds in separate paired reports,
+lower is better for each. Use the same fixtures, order and 51 measured
+turns per case after warmup. Retain thread CPU and smaller histories as
+diagnostics. If allocation counters are unavailable, report the gap.
+The synthetic cases share inputs and the tests are exploratory.
+
+The goal is less allocation in words() while preparing the six-turn
+question history. The JVM allocation counter includes temporary objects
+and does not measure peak heap, retained data, Android process memory
+or battery use. No model inference or device history is required.

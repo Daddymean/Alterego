@@ -13,7 +13,7 @@ internal inline fun forEachGrimQuestion(text: CharSequence, visit: (Int, Int) ->
         var start = mark
         while (start > from) {
             when (text[start - 1]) {
-                '.', '!', '\r', '\n' -> break
+                '.', '。', '!', '\r', '\n' -> break
                 else -> start--
             }
         }
@@ -39,13 +39,30 @@ internal inline fun removeGrimQuestions(text: String, remove: (String) -> Boolea
 
 private val word = Regex("""[\p{L}\p{N}]+""")
 
-private fun words(text: String): Set<String> {
-    // Reuse a single matcher for all words in this question. Keep it local
-    // so no message text survives the call through a cached matcher.
-    val matcher = word.toPattern().matcher(text.lowercase(Locale.ROOT))
-    val tokens = linkedSetOf<String>()
-    while (matcher.find()) tokens.add(matcher.group())
-    return tokens
+// Match [\p{L}\p{N}] on whole code points. isLetterOrDigit would miss
+// letter numbers (e.g. Ⅷ) and other numbers (e.g. ½).
+private fun isLowercaseWordCodePoint(cp: Int): Boolean {
+    if (cp < 128) return cp in 'a'.code..'z'.code || cp in '0'.code..'9'.code
+    val type = Character.getType(cp)
+    return type in CharCategory.UPPERCASE_LETTER.value..CharCategory.OTHER_LETTER.value ||
+        type in CharCategory.DECIMAL_DIGIT_NUMBER.value..CharCategory.OTHER_NUMBER.value
+}
+
+private fun words(text: String): Set<String> = buildSet {
+    val lower = text.lowercase(Locale.ROOT)
+    var start = -1
+    var i = 0
+    while (i < lower.length) {
+        val cp = lower.codePointAt(i)
+        if (isLowercaseWordCodePoint(cp)) {
+            if (start < 0) start = i
+        } else if (start >= 0) {
+            add(lower.substring(start, i))
+            start = -1
+        }
+        i += Character.charCount(cp)
+    }
+    if (start >= 0) add(lower.substring(start))
 }
 
 // Only for replies from the last three turns, all included in the six-turn

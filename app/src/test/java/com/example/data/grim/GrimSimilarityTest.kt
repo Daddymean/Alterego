@@ -46,6 +46,29 @@ class GrimSimilarityTest {
         assertFalse(history.isRepeated("a b c d e f g i j k?"))
     }
 
+    @Test fun duplicatesAndEqualHashesStayDistinctAcrossSetSizes() {
+        // These distinct lowercase tokens have the same String hash.
+        assertEquals("an".hashCode(), "c0".hashCode())
+        for (n in listOf(2, 7, 8, 9, 16, 64)) {
+            val unique = listOf("an", "c0") + List(n - 2) { "item$it" }
+            val question = (unique + unique.asReversed() + "AN").joinToString(" ") + "?"
+            val prior = unique.toSet()
+            assertTrue(isRepeated(question, listOf(prior)))
+            assertTrue(isRepeated(question, List(16) { emptySet<String>() } + listOf(prior)))
+            assertFalse(isRepeated(question, listOf(unique.take(n / 2).toSet())))
+        }
+    }
+
+    @Test fun ninthWordAndLaterWordsAffectTheExactSimilarityBoundary() {
+        // A shared eight-word prefix alone must not determine the outcome.
+        val prefix = "a b c d e f g h"
+        val older = ("$prefix i j k l").split(" ").toSet()
+        val history = List(16) { emptySet<String>() } + listOf(older)
+        assertFalse(isRepeated("$prefix a h?", history)) // 8/12
+        assertTrue(isRepeated("$prefix a h i i?", history)) // 9/12
+        assertFalse(isRepeated("$prefix a h i i m?", history)) // 9/13
+    }
+
     @Test fun exactShortQuestionsAndInclusiveThreshold() {
         val short = listOf(setOf("how", "much"))
         assertTrue(isRepeated("MUCH, how much?", short))
@@ -91,6 +114,46 @@ class GrimSimilarityTest {
         assertTrue(isRepeated("İ! Ⅷ — 𐐀?", listOf(setOf("i", "ⅷ", "𐐨"))))
         assertFalse(isRepeated("📦 … ?", listOf(emptySet())))
         assertFalse(isRepeated("lot-42?", listOf(setOf("lot42"))))
+    }
+
+    @Test fun asciiRunsMatchTheWordPatternAtEveryPossibleSeparator() {
+        val original = Regex("""[\p{L}\p{N}]+""")
+        for (c in '\u0000'..'\u007f') {
+            // At most three distinct words, so the comparison requires exact equality.
+            val text = "!!A9${c}z0__A9"
+            val expected = original.findAll(text.lowercase(java.util.Locale.ROOT)).map { it.value }.toSet()
+            assertTrue("ASCII code " + c.code, isRepeated(text, listOf(expected)))
+        }
+        assertFalse(isRepeated("_! \t?", listOf(emptySet())))
+        assertFalse(isRepeated("AB-12?", listOf(setOf("ab12"))))
+    }
+
+    @Test fun nonAsciiAfterAnAsciiPrefixUsesWholeStringLowercasingAndUnicodeNumbers() {
+        assertTrue(isRepeated("LOT42_ΟΣ/½?", listOf(setOf("lot42", "ος", "½"))))
+        assertTrue(isRepeated("A9-𐐀Ⅷ?", listOf(setOf("a9", "𐐨ⅷ"))))
+    }
+
+    @Test fun wordRunsIncludeSupplementaryLettersAndAllThreeNumberCategories() {
+        // Each expected set has fewer than four entries and requires exact equality.
+        val expected = listOf(setOf("a𐐨9", "ⅷ½𝟙", "東京"))
+        assertTrue(isRepeated("A𐐀9/Ⅷ½𝟙📦東京?", expected))
+        assertTrue(isRepeated("東京 ⅷ½𝟙 A𐐨9 Ⅷ½𝟙", expected))
+        assertFalse(isRepeated("A9/Ⅷ½𝟙📦東京?", expected))
+        assertFalse(isRepeated("A𐐀9/Ⅷ ½𝟙📦東京?", expected))
+    }
+
+    @Test fun wordBoundariesMatchRegexAcrossUnicodeCategories() {
+        val pattern = Regex("""[\p{L}\p{N}]+""")
+        // Exercise the boundaries of the category ranges, including unpaired UTF-16.
+        val pieces = listOf("ǅ", "ʰ", "木", "𝟡", "Ⅻ", "¼", "𐐀", "𠀀", "📦", "—", "_",
+            "\u0301", "\u093E", "\u20DD", "\u200D", "\uD800", "\uDC00", "\u0000")
+        for (piece in pieces) {
+            for (question in listOf("A${piece}9", "${piece}A?9$piece", "A9?$piece")) {
+                val lower = question.lowercase(java.util.Locale.ROOT)
+                val expected = pattern.findAll(lower).map { it.value }.toSet()
+                assertTrue(question, isRepeated(question, listOf(expected)))
+            }
+        }
     }
 
     @Test fun mixedQuestionsAgreeWithOriginalWordExtraction() {

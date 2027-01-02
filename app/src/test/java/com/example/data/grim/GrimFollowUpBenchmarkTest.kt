@@ -17,16 +17,32 @@ class GrimFollowUpBenchmarkTest {
         assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
         runBlocking {
             for (n in listOf(60, 20, 3, 1)) {
-                for (kind in listOf("five", "six", "single", "repeat")) {
+                val kinds = listOf("five", "six", "single", "repeat", "punctuation", "unicode",
+                    "unicodeFirst", "unicodeMiddle", "supplementary", "numbers", "unicodeRepeat",
+                    "duplicates", "eight", "nine", "sixteen")
+                for (kind in kinds) {
                     fun questions(turn: Int, count: Int = n) = (1..count).joinToString(" ") {
-                        if (kind == "six") "Can lot$turn item$it sell in area$turn?"
-                        else "Can lot$turn item$it sell locally?"
+                        when (kind) {
+                            "six" -> "Can lot$turn item$it sell in area$turn?"
+                            "punctuation" -> "CAN lot$turn/item$it sell-in_area$turn?"
+                            // Move the same word without changing the set used for similarity.
+                            "unicode", "unicodeRepeat" -> "Can lot$turn item$it sell in 東京$turn?"
+                            "unicodeFirst" -> "東京$turn Can lot$turn item$it sell in?"
+                            "unicodeMiddle" -> "Can lot$turn 東京$turn item$it sell in?"
+                            "supplementary" -> "Can lot$turn item$it sell in 𠀀$turn?"
+                            "numbers" -> "Can lot$turn item$it sell in Ⅷ½$turn?"
+                            "duplicates" -> "Can CAN lot$turn item$it sell sell in area$turn?"
+                            "eight" -> "Can lot$turn item$it sell in area$turn by Friday?"
+                            "nine" -> "Can lot$turn item$it sell in area$turn by next Friday?"
+                            "sixteen" -> "Lot$turn item$it " + ('a'..'n').joinToString(" ") { c -> "$c$turn" } + "?"
+                            else -> "Can lot$turn item$it sell locally?"
+                        }
                     }
                     val history = List(6) { GrimExchange("Task $it", "Answer $it. " + questions(it)) }
-                    val repeated = kind == "repeat"
+                    val repeated = kind == "repeat" || kind == "unicodeRepeat"
                     val reply = "Check the label. " + when (kind) {
                         "single" -> questions(7, 1)
-                        "repeat" -> questions(0)
+                        "repeat", "unicodeRepeat" -> questions(0)
                         else -> questions(7)
                     }
                     val repair = "Compare recent sales."
@@ -96,6 +112,41 @@ class GrimFollowUpBenchmarkTest {
                             reply
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // Keep the candidate unrelated to every historical question. This
+    // includes prior preparation but skips the follow-up echo policy.
+    @Test fun benchmarkQuestionBoundaries() {
+        assumeTrue(System.getenv("GRIM_BENCHMARK") == "1")
+        runBlocking {
+            val reply = "Which label is missing?"
+            val cases = mapOf(
+                "asciiStop" to List(6) { "東京市場価格表".repeat(600) + ". What is the fee?" },
+                "ideographicStop" to List(6) { "東京市場価格表".repeat(600) + "。 What is the fee?" },
+                "catalog" to List(6) { turn ->
+                    (1..100).joinToString("") { "Lot $turn-$it includes packaging。" } + "送料は?"
+                },
+                "singleTurn" to listOf("付属品は未確認です。".repeat(80) + "状態は?"),
+                "severalQuestions" to List(6) { turn ->
+                    (1..8).joinToString(" ") { "倉庫の在庫".repeat(30) + "。Is item $turn-$it available?" }
+                },
+                "noQuestion" to List(6) { "記録済み。".repeat(800) }
+            )
+            for ((name, replies) in cases) {
+                val history = replies.mapIndexed { i, text -> GrimExchange("Task $i", text) }
+                val performance = GrimPerformance()
+                measure("boundary=$name", 500, reply) {
+                    var calls = 0
+                    val result = generateGrimReply(history, "Give a summary", performance = performance) {
+                        check(it.step == GrimStep.GENERATE)
+                        calls++
+                        reply
+                    }
+                    check(calls == 1)
+                    result
                 }
             }
         }

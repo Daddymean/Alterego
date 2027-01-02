@@ -64,6 +64,8 @@ class AotCacheManagerTest {
     fun targetDirSanitizesTraversalSegments() {
         val root = tempFolder.newFolder("aot_safe")
         val target = AotCacheManager.targetDir(root, "../escape/../../bad")
-        assertTrue(target.canonicalFile.toPath().startsWith(root.canonicalFile.toPath()))
+        val rootPath = root.canonicalFile.path
+        val targetPath = target.canonicalFile.path
+        assertTrue(targetPath == rootPath || targetPath.startsWith(rootPath + File.separator))
     }
 }
