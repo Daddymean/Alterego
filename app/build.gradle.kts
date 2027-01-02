@@ -90,6 +90,21 @@ ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
+// LiteRT is runtimeOnly. litert-api asks for lifecycle-runtime 2.10.0, and
+// lifecycle-runtime-compose 2.10 then upgrades Compose on the runtime/test
+// classpath. Compile still uses the Compose BOM (1.7) and lifecycle 2.8.7, so
+// Robolectric hits NoSuchMethodError in FlowRow / Composer. Keep lifecycle on
+// the versions this module already declares.
+val lifecycleVersion = libs.versions.lifecycleRuntimeKtx.get()
+configurations.configureEach {
+  resolutionStrategy.eachDependency {
+    if (requested.group == "androidx.lifecycle") {
+      useVersion(lifecycleVersion)
+      because("Align lifecycle with the app declaration so LiteRT cannot upgrade Compose at runtime")
+    }
+  }
+}
+
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
   implementation(platform(libs.firebase.bom))
