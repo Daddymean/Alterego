@@ -14,7 +14,9 @@ Third-party components retain their own licenses.
 - Plus Jakarta Sans: Copyright 2020 The Plus Jakarta Sans Project Authors
   (https://github.com/tokotype/PlusJakartaSans). SIL Open Font License 1.1
   (https://openfontlicense.org).
+  See app/src/main/assets/licenses/PlusJakartaSans-OFL.txt.
 - Space Grotesk: Copyright 2020 The Space Grotesk Project Authors
   (https://github.com/floriankarsten/space-grotesk). SIL Open Font License 1.1
   (https://openfontlicense.org).
+  See app/src/main/assets/licenses/SpaceGrotesk-OFL.txt.
 - Gradle Wrapper: Copyright 2015 the original authors, Apache License 2.0.
