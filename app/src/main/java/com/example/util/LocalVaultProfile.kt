@@ -15,7 +15,9 @@ import org.xmlpull.v1.XmlPullParser
  * app's Room database or other preferences) is migrated once to CLOUD, so
  * existing signed-in users keep their current behaviour. A fresh install, or a
  * preferences file that is unreadable or holds an unexpected value, resolves to
- * LOCAL (fail closed). No journal data is moved or copied by this.
+ * LOCAL (fail closed). If that first save fails, a durable marker keeps the
+ * next launch Local even after local data has been created. No journal data is
+ * moved or copied by this.
  */
 object LocalVaultProfile {
     internal const val PREFS_NAME = "alterego_local_vault_profile"
@@ -24,6 +26,8 @@ object LocalVaultProfile {
     internal const val KEY_MODE = "storage_mode"
     internal const val MODE_LOCAL = "local"
     internal const val MODE_CLOUD = "cloud"
+    /** Durable fail-closed marker: first save failed, so later launches must stay Local. */
+    internal const val FAIL_CLOSED_MARKER = "alterego_local_vault_fail_closed"
 
     enum class LaunchMode {
         /** Full app on local storage; no Auth, App Check or Firestore. */
@@ -75,8 +79,37 @@ object LocalVaultProfile {
 
     // Paths checked at the first read in this process, and paths whose initial
     // decision could not be persisted. The latter stay Local until a write succeeds.
+    // failedMigrationFiles is process memory only; the marker file keeps that
+    // fail-closed decision across a restart.
     private val checkedFiles = mutableSetOf<String>()
     private val failedMigrationFiles = mutableSetOf<String>()
+
+    private fun failClosedMarker(context: Context) =
+        File(context.applicationContext.noBackupFilesDir, FAIL_CLOSED_MARKER)
+
+    private fun failClosedMarkerPresent(context: Context): Boolean =
+        try {
+            failClosedMarker(context).exists()
+        } catch (_: Exception) {
+            true
+        }
+
+    private fun recordFailClosed(context: Context, id: String) {
+        failedMigrationFiles.add(id)
+        try {
+            val marker = failClosedMarker(context)
+            marker.parentFile?.mkdirs()
+            if (!marker.exists()) marker.createNewFile()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun clearFailClosedMarker(context: Context) {
+        try {
+            failClosedMarker(context).delete()
+        } catch (_: Exception) {
+        }
+    }
 
     private fun prefsDir(context: Context) =
         File(context.applicationContext.applicationInfo.dataDir, "shared_prefs")
@@ -150,9 +183,14 @@ object LocalVaultProfile {
     fun storedMode(context: Context): StoredMode {
         return try {
             val id = File(prefsDir(context), PREFS_NAME + ".xml").absolutePath
-            if (id in failedMigrationFiles) {
+            if (id in failedMigrationFiles || failClosedMarkerPresent(context)) {
                 val p = prefs(context)
-                if (writeMode(p, StoredMode.LOCAL)) failedMigrationFiles.remove(id)
+                if (writeMode(p, StoredMode.LOCAL)) {
+                    failedMigrationFiles.remove(id)
+                    clearFailClosedMarker(context)
+                } else {
+                    recordFailClosed(context, id)
+                }
                 return StoredMode.LOCAL
             }
             val firstRead = checkedFiles.add(id)
@@ -161,7 +199,7 @@ object LocalVaultProfile {
             val v = p.all[KEY_MODE]
             if (!initiallyReadable || (v == null && !preferencesFileReadable(context))) {
                 // Fail closed and record Local so the next launch does not migrate.
-                if (!writeMode(p, StoredMode.LOCAL)) failedMigrationFiles.add(id)
+                if (!writeMode(p, StoredMode.LOCAL)) recordFailClosed(context, id)
                 return StoredMode.LOCAL
             }
             when (v) {
@@ -180,14 +218,20 @@ object LocalVaultProfile {
                         mode
                     } else {
                         // commit() can still change the in-memory value. Keep this
-                        // process Local and retry persisting Local on later reads.
-                        failedMigrationFiles.add(id)
+                        // process Local and retry persisting Local on later reads
+                        // and after a restart.
+                        recordFailClosed(context, id)
                         StoredMode.LOCAL
                     }
                 }
                 else -> StoredMode.LOCAL
             }
         } catch (e: Exception) {
+            try {
+                val id = File(prefsDir(context), PREFS_NAME + ".xml").absolutePath
+                recordFailClosed(context, id)
+            } catch (_: Exception) {
+            }
             StoredMode.LOCAL
         }
     }
@@ -213,24 +257,25 @@ object LocalVaultProfile {
             if (ok) {
                 failedMigrationFiles.remove(id)
                 checkedFiles.add(id)
+                clearFailClosedMarker(context)
                 true
             } else {
-                keepLocalAfterFailedWrite(id, p)
+                keepLocalAfterFailedWrite(context, id, p)
                 false
             }
         } catch (e: Exception) {
             try {
-                keepLocalAfterFailedWrite(id, prefs(context))
+                keepLocalAfterFailedWrite(context, id, prefs(context))
             } catch (_: Exception) {
-                failedMigrationFiles.add(id)
+                recordFailClosed(context, id)
             }
             false
         }
     }
 
     /** Fail closed: record the file and persist LOCAL so stored mode matches the UI. */
-    private fun keepLocalAfterFailedWrite(id: String, p: SharedPreferences) {
-        failedMigrationFiles.add(id)
+    private fun keepLocalAfterFailedWrite(context: Context, id: String, p: SharedPreferences) {
+        recordFailClosed(context, id)
         writeMode(p, StoredMode.LOCAL)
         try {
             p.edit().putBoolean(KEY_LOCAL_SELECTED, true).commit()

@@ -43,6 +43,7 @@ class LocalVaultConfiguredBuildTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         prefs().edit().clear().commit()
+        java.io.File(context.noBackupFilesDir, LocalVaultProfile.FAIL_CLOSED_MARKER).delete()
         LocalVaultProfile.install(context)
         // AGP 9.1 does not package src/test/res into Robolectric unit tests, so the fake
         // google_app_id fixture is supplied through this test-only override instead.
