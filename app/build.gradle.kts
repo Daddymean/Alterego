@@ -52,6 +52,20 @@ android {
     }
     // Use AGP default debug signing; clean checkouts need no private keystore.
   }
+  // ABI splits: one APK per ABI instead of bundling every ABI in one APK.
+  // Phone installs use the arm64-v8a APK; the x86_64 APK is for emulators.
+  // No per-ABI versionCode offset, so every split keeps defaultConfig.versionCode
+  // and installs in place over the previous universal APK.
+  // Output names become app-<abi>-<buildType>.apk (no app-<buildType>.apk).
+  splits {
+    abi {
+      isEnable = true
+      reset()
+      include("arm64-v8a", "x86_64")
+      isUniversalApk = false
+    }
+  }
+
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11
     targetCompatibility = JavaVersion.VERSION_11
