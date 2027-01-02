@@ -67,7 +67,9 @@ object AotCacheManager {
         val candidate = File(rootDir, sanitized)
         val rootCanonical = rootDir.canonicalFile
         val targetCanonical = candidate.canonicalFile
-        require(targetCanonical.toPath().startsWith(rootCanonical.toPath())) {
+        val rootPath = rootCanonical.path
+        val targetPath = targetCanonical.path
+        require(targetPath == rootPath || targetPath.startsWith(rootPath + File.separator)) {
             "Invalid AoT target key"
         }
         return candidate
